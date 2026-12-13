@@ -11,25 +11,29 @@ struct DictationPlacement {
         CGRect(x: window.minX, y: primaryTop - window.maxY, width: window.width, height: window.height)
     }
 
+    static func accessibilityFrame(_ element: AXUIElement) -> CGRect? {
+        var position = CGPoint.zero, size = CGSize.zero
+        var point: CFTypeRef?, dimensions: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &point) == .success,
+              AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &dimensions) == .success,
+              let point, let dimensions, CFGetTypeID(point) == AXValueGetTypeID(),
+              CFGetTypeID(dimensions) == AXValueGetTypeID(),
+              AXValueGetValue(point as! AXValue, .cgPoint, &position),
+              AXValueGetValue(dimensions as! AXValue, .cgSize, &size) else { return nil }
+        return CGRect(origin: position, size: size)
+    }
+
     @MainActor static func capture(_ pid: pid_t?) -> DictationPlacement? {
         let screens = NSScreen.screens
         guard let primary = screens.first else { return nil }
-        if let pid, let window = FocusedEditTarget.focusedWindow(in: AXUIElementCreateApplication(pid)) {
-            var position = CGPoint.zero, size = CGSize.zero
-            var point: CFTypeRef?, dimensions: CFTypeRef?
-            if AXUIElementCopyAttributeValue(window, kAXPositionAttribute as CFString, &point) == .success,
-               AXUIElementCopyAttributeValue(window, kAXSizeAttribute as CFString, &dimensions) == .success,
-               let point, let dimensions, CFGetTypeID(point) == AXValueGetTypeID(),
-               CFGetTypeID(dimensions) == AXValueGetTypeID(),
-               AXValueGetValue(point as! AXValue, .cgPoint, &position),
-               AXValueGetValue(dimensions as! AXValue, .cgSize, &size) {
-                let rect = appKitFrame(CGRect(origin: position, size: size), primaryTop: primary.frame.maxY)
-                let overlaps = screens.map { ($0.visibleFrame, $0.visibleFrame.intersection(rect)) }
-                if let (frame, part) = overlaps.filter({ !$0.1.isEmpty }).max(by: {
-                    $0.1.width * $0.1.height < $1.1.width * $1.1.height
-                }) {
-                    return DictationPlacement(frame: frame, centerX: part.midX)
-                }
+        if let pid, let window = FocusedEditTarget.focusedWindow(in: AXUIElementCreateApplication(pid)),
+           let bounds = accessibilityFrame(window) {
+            let rect = appKitFrame(bounds, primaryTop: primary.frame.maxY)
+            let overlaps = screens.map { ($0.visibleFrame, $0.visibleFrame.intersection(rect)) }
+            if let (frame, part) = overlaps.filter({ !$0.1.isEmpty }).max(by: {
+                $0.1.width * $0.1.height < $1.1.width * $1.1.height
+            }) {
+                return DictationPlacement(frame: frame, centerX: part.midX)
             }
         }
         let frame = (screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? primary).visibleFrame
@@ -200,10 +204,15 @@ final class RecordingIndicator {
         panel.contentView = meter
     }
 
+    func move(to placement: DictationPlacement?) {
+        guard let placement else { return }
+        panel.setFrameOrigin(placement.origin(width: MeterView.size.width, bottom: 14))
+    }
+
     func show(level: MicrophoneLevel, handsFree: Bool, placement: DictationPlacement?) {
         hide()
         guard let placement else { return }
-        panel.setFrameOrigin(placement.origin(width: MeterView.size.width, bottom: 14))
+        move(to: placement)
         meter.reset(handsFree: handsFree)
         panel.orderFrontRegardless()
         guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }

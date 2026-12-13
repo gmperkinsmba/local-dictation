@@ -35,7 +35,9 @@ Live updates need a standard editable field with a readable value, a cursor and 
 
 If Local Dictation can't insert the text, it copies the full transcript to your clipboard. Press **⌘V** to paste it anywhere. A notice disappears after five seconds. **Escape** dismisses it early and leaves the text on your clipboard. If you saw part of the draft appear in the original field, check for duplicate text before you paste. If the clipboard is unavailable, choose **Recover dictation…** in the LD menu.
 
-In Apple Terminal, watch the preview above the meter. You can type letters and spaces while you speak. Finish with Fn to paste once at the prompt. Terminal redraws its output while you speak, so the app checks the window and text area instead of comparing the scrollback. A click, navigation key, shortcut or app switch blocks the automatic paste. The microphone stays on. The app also skips the paste if you select text or use Secure Keyboard Entry. To keep a line break from running a command, Local Dictation pastes lists on one line in Terminal.
+In Apple Terminal, you can start speaking first. While you record, click once inside the Terminal window you want. You can click the same prompt again or pick a different window. The meter and preview follow your click. If a draft already appeared in another app, Local Dictation won't paste a second copy into Terminal.
+
+Keep that prompt in focus. You can type letters and spaces while you speak. Finish with Fn to paste once. Local Dictation checks the window and text area, so new output can scroll by. A drag, a click outside the text area, a navigation key, a shortcut or a switch to another app blocks the paste. The microphone stays on. If you select text or use Secure Keyboard Entry, the app skips the paste. Terminal gets one line, even for lists, so a line break can't run a command.
 
 ## Build and run
 
@@ -100,7 +102,7 @@ The Whisper models support English. Each card shows its model-file download and 
 - Transcript history is off by default. Turn it on in Settings to keep the last 100 transcripts (formatted text for live dictation, raw speech for review mode) in this Mac account.
 - In review mode, cleanup text is shown next to the recognized text. If cleanup changes a recognized number or capitalized name, only the original is offered.
 - In Review, select text and press **⌘C** to copy it. **⌘A**, **⌘V** and **⌘X** select all, paste and cut in the active field.
-- Automatic insertion checks that the original app is still running and focused. It pastes without pressing Return and restores the previous clipboard if it hasn't changed. Text you copy yourself stays on the clipboard.
+- Automatic insertion checks that the original field or the Terminal prompt you clicked still has focus. It pastes without pressing Return and restores the previous clipboard if it hasn't changed. Text you copy yourself stays on the clipboard.
 - Global shortcut, microphone, and Apple Speech permissions can be changed in System Settings. If a permission is denied, dictation stops.
 - The app supports English and four shortcut choices. Holds and review mode recordings stop after 90 seconds.
 - Local model install needs an internet connection. Audio and transcript inference do not.

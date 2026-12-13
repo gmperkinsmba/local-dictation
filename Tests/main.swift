@@ -14,6 +14,68 @@ private final class TestEditor: NSTextView {
 
 @main
 enum TestMain {
+    @MainActor private static func checkTerminalClicks(_ check: (String, Bool) -> Void) {
+        // Use distinct AX identities without inspecting a real window or sending input.
+        let first = FocusedEditTarget.fixture(element: AXUIElementCreateApplication(101), window: AXUIElementCreateApplication(102))
+        let second = FocusedEditTarget.fixture(element: AXUIElementCreateApplication(201), window: AXUIElementCreateApplication(202))
+        var target: FocusedEditTarget? = first
+        var click = TerminalClick()
+        @discardableResult
+        func mouse(_ type: NSEvent.EventType, over area: AXUIElement?, focus: FocusedEditTarget? = nil,
+                   recording: Bool = true, flags: NSEvent.ModifierFlags = [.function], count: Int = 1) -> Bool {
+            let event = NSEvent.mouseEvent(with: type, location: CGPoint(x: 30, y: 50), modifierFlags: flags,
+                                          timestamp: 1, windowNumber: 0, context: nil, eventNumber: 1,
+                                          clickCount: count, pressure: 1)!
+            return click.handle(event, recording: recording, target: &target,
+                                hitTest: { _ in area }, capture: { focus })
+        }
+        mouse(.leftMouseDown, over: first.element)
+        check("Fn-clicking the original prompt keeps Terminal paste enabled",
+              mouse(.leftMouseUp, over: first.element, focus: first) && target?.interrupted == false)
+        mouse(.leftMouseDown, over: second.element, flags: [])
+        check("a click in progress cannot paste into the old window", target == nil)
+        check("a hands-free click selects the other Terminal window in the same process",
+              mouse(.leftMouseUp, over: second.element, focus: second, flags: []) &&
+              target.map { CFEqual($0.element, second.element) } == true)
+        target?.interruptTerminal(unlessActivated: second.processID)
+        check("a delayed Terminal activation preserves the click", target?.interrupted == false)
+        target?.interruptTerminal(unlessActivated: second.processID + 1)
+        check("activating another app still blocks paste", target?.interrupted == true)
+        target = nil
+        mouse(.leftMouseDown, over: second.element)
+        check("recording can start with no field and acquire a Terminal prompt",
+              mouse(.leftMouseUp, over: second.element, focus: second))
+        mouse(.leftMouseDown, over: first.element)
+        check("focus must match the clicked text area",
+              !mouse(.leftMouseUp, over: first.element, focus: second) && target == nil)
+        mouse(.leftMouseDown, over: first.element)
+        check("a release in another text area is rejected",
+              !mouse(.leftMouseUp, over: second.element, focus: second))
+        mouse(.leftMouseDown, over: first.element)
+        mouse(.leftMouseDragged, over: first.element)
+        check("a drag cannot select a paste destination", !mouse(.leftMouseUp, over: first.element, focus: first))
+        mouse(.leftMouseDown, over: first.element)
+        check("a click after recording cannot redirect a pending result",
+              !mouse(.leftMouseUp, over: first.element, focus: first, recording: false))
+        mouse(.leftMouseDown, over: first.element, flags: [.control])
+        check("a Control-click cannot select a prompt", !mouse(.leftMouseUp, over: first.element, focus: first))
+        mouse(.leftMouseDown, over: first.element, count: 2)
+        check("a double click cannot select a prompt", !mouse(.leftMouseUp, over: first.element, focus: first))
+        target = first
+        mouse(.leftMouseDown, over: nil)
+        check("clicking outside the text area blocks the old paste",
+              !mouse(.leftMouseUp, over: nil, focus: first) && target?.interrupted == true)
+        mouse(.leftMouseDown, over: first.element)
+        check("a failed safety check leaves no destination",
+              !mouse(.leftMouseUp, over: first.element, focus: nil) && target == nil)
+        var draft = InlineDraft(value: "", selection: NSRange(location: 0, length: 0))!
+        _ = draft.revise("Already inserted")
+        target = .fixture(element: first.element, window: nil, draft: draft)
+        mouse(.leftMouseDown, over: second.element)
+        check("a live draft in another field cannot be duplicated into Terminal",
+              !mouse(.leftMouseUp, over: second.element, focus: second) && target?.draft?.rendered == "Already inserted")
+    }
+
     @MainActor static func main() {
         var failures = 0
         func check(_ name: String, _ condition: Bool) {
@@ -21,6 +83,7 @@ enum TestMain {
             else { failures += 1; print("FAIL  \(name)") }
         }
         _ = NSApplication.shared
+        checkTerminalClicks(check)
         let review = ResultWindow(rawText: "Blue apples", cleanedText: nil)
         let window = review.window!
         let board = NSPasteboard.withUniqueName()

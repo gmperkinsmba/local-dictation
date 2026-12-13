@@ -1,6 +1,6 @@
 # Context
 
-Local Dictation turns a held keyboard shortcut into live or reviewed text in the app that had focus when recording began.
+Local Dictation turns speech into live or reviewed text in the original field or an Apple Terminal window the user clicks during live recording.
 
 First principle: turn speech into clean text locally while users control models, edits, and insertion.
 
@@ -24,5 +24,6 @@ First principle: turn speech into clean text locally while users control models,
 - Typing during capture leaves the microphone on. A live draft accepts a typed insertion at the last verified caret if the surrounding text still matches. Further revisions preserve the typed text and restore the caret after it.
 - If live insertion fails, copy the full transcript as plain text, including line breaks. If the worker fails after a partial result, copy the partial and label it as such. A five-second notice keeps the current app focused. Escape dismisses the notice. Neither timeout nor dismissal restores the previous clipboard. If the clipboard rejects the copy, keep the text in memory for Recover dictation in the LD menu.
 - Review sends Command-A, C, V and X to the focused text view. An explicit copy stays on the clipboard.
-- In Apple Terminal, live dictation previews each update and pastes once at the end. The process, window and text area must match. The app ignores output changes, requires an empty selection and checks for secure keyboard entry. Printable keys allow a paste. A click, navigation key, shortcut or app switch blocks the paste. Terminal receives one line with control characters removed.
+- During live recording, a single left click can select an Apple Terminal prompt if no other field contains a live draft. Mouse-down and mouse-up must hit the same Terminal text area. It must have focus on release. The meter and preview move to that window. An app switch alone never picks a destination.
+- In Apple Terminal, live dictation previews each update and pastes once at the end. The process, window and text area must still match. The app ignores output changes, requires an empty selection and checks for secure keyboard entry. Printable keys allow a paste. A drag, a click elsewhere, a navigation key, a shortcut or an app switch blocks the paste. Terminal receives one line with control characters removed.
 - Installed model repositories are revision-pinned and download only weight and data files. Model code is not loaded.
