@@ -14,6 +14,67 @@ private final class TestEditor: NSTextView {
 
 @main
 enum TestMain {
+    private static let line = "10/22/$1/@2/%3/44/2/9/codex/00000111111"
+
+    private static func checkTerminalDrafts(_ check: (String, Bool) -> Void) {
+        let other = line.replacingOccurrences(of: "%3", with: "%4")
+        let prompt = CodexPrompt(clients: line)!
+        check("one focused client can dictate among background windows",
+              CodexPrompt(clients: other.dropLast() + "0\n" + line)?.pane == "%3")
+        check("two focused clients are ambiguous", CodexPrompt(clients: line + "\n" + other) == nil)
+        check("an inactive client cannot receive speech", CodexPrompt(clients: line.dropLast() + "0") == nil)
+        check("a shell cannot receive Codex editing keys",
+              CodexPrompt(clients: line.replacingOccurrences(of: "codex", with: "zsh")) == nil)
+        check("reject command syntax in pane IDs",
+              CodexPrompt(clients: line.replacingOccurrences(of: "%3", with: "%3;")) == nil)
+        for i in 0..<11 {
+            var unsafe = line
+            let at = unsafe.index(unsafe.endIndex, offsetBy: i - 11)
+            unsafe.replaceSubrange(at...at, with: unsafe[at] == "0" ? "1" : "0")
+            check("require safe tmux state flag \(i)", CodexPrompt(clients: unsafe) == nil)
+        }
+        check("placeholder after an empty prompt is not user input",
+              prompt.beforeCursor("› Ask a question\n", continuing: false) == "")
+        check("do not type into an unrelated terminal row",
+              prompt.beforeCursor("  Other text\n", continuing: false) == nil)
+        let row = CodexPrompt(clients: line.replacingOccurrences(of: "/2/9/", with: "/5/9/"))!
+        check("check the wrapped text only up to the cursor",
+              row.beforeCursor("› Meet on    \n  Tue afternoon\n", continuing: false) == "Meet on Tue")
+        check("respect wide characters at the cursor",
+              row.beforeCursor("› 庭a after\n", continuing: false) == "庭a")
+        var draft = TerminalDraft()
+        check("start after existing user input",
+              draft.plan("Meet on Tuesday", at: prompt, before: "Notes") ==
+              .init(move: 0, delete: 0, insert: " Meet on Tuesday"))
+        check("do not edit text at another cursor",
+              draft.plan("Meet on Wednesday", at: prompt, before: "Notes Meet on Friday") == nil)
+        check("do not follow a changed tmux pane",
+              draft.plan("Meet on Wednesday", at: CodexPrompt(clients: other)!, before: "Notes Meet on Tuesday") == nil)
+        check("correct only the changed suffix",
+              draft.plan("Meet on Wednesday", at: prompt, before: "Notes Meet on Tuesday") ==
+              .init(move: 0, delete: 7, insert: "Wednesday"))
+        draft.noteTyping(" xyz")
+        check("avoid backspacing over unverified typing",
+              draft.plan("Meet on Wednesday.", at: prompt, before: "Notes Meet on Wednesday abc") == nil)
+        check("add punctuation before typed notes",
+              draft.plan("Meet on Wednesday.", at: prompt, before: "Notes Meet on Wednesday xyz") ==
+              .init(move: 4, delete: 0, insert: "."))
+        check("identical final does not repeat a partial",
+              draft.plan("Meet on Wednesday.", at: prompt, before: "Notes Meet on Wednesday. xyz") ==
+              .init(move: 4, delete: 0, insert: ""))
+        check("cancel removes just speech and its leading space",
+              draft.plan("", at: prompt, before: "Notes Meet on Wednesday. xyz") ==
+              .init(move: 4, delete: " Meet on Wednesday.".count, insert: ""))
+        var long = TerminalDraft()
+        let paragraph = String(repeating: "Words ", count: 100)
+        _ = long.plan(paragraph, at: prompt, before: "")
+        check("cannot erase a draft beyond the verified rows",
+              long.plan("", at: prompt, before: String(paragraph.suffix(70))) == nil)
+        check("a long draft can extend beyond the viewport",
+              long.plan(paragraph + "end.", at: prompt, before: String(paragraph.suffix(70))) ==
+              .init(move: 0, delete: 0, insert: "end."))
+    }
+
     @MainActor private static func checkTerminalClicks(_ check: (String, Bool) -> Void) {
         // Use distinct AX identities without inspecting a real window or sending input.
         let first = FocusedEditTarget.fixture(element: AXUIElementCreateApplication(101), window: AXUIElementCreateApplication(102))
@@ -107,18 +168,38 @@ enum TestMain {
         mouse(.leftMouseDown, over: second.element)
         check("a live draft in another field cannot be duplicated into Terminal",
               !mouse(.leftMouseUp, over: second.element, focus: second) && target?.draft?.rendered == "Already inserted")
+        var speech = TerminalDraft()
+        _ = speech.plan("A draft", at: CodexPrompt(clients: line)!, before: "")
+        target = .fixture(element: first.element, window: AXUIElementCreateApplication(102), terminalDraft: speech)
+        mouse(.leftMouseDown, over: first.element)
+        mouse(.leftMouseUp, over: first.element, focus: first)
+        check("a click back on the same Terminal keeps the draft",
+              target?.terminalDraft.started == true && target?.interrupted == false)
+        mouse(.leftMouseDown, over: second.element)
+        mouse(.leftMouseUp, over: second.element, focus: second)
+        check("clicking another window after live typing never duplicates a prompt",
+              target?.terminalDraft.started == true && target?.interrupted == true)
+        target = nil
+        mouse(.leftMouseDown, over: second.element)
+        mouse(.leftMouseUp, over: second.element)
+        click.finish(target: &target, final: false, buttonDown: false, capture: { first })
+        click.finish(target: &target, final: false, buttonDown: false, capture: { second })
+        check("a delayed activation can start live edits before release",
+              target.map { CFEqual($0.element, second.element) } == true)
     }
 
     @MainActor static func main() {
+        setlocale(LC_CTYPE, "en_US.UTF-8")
         var failures = 0
         func check(_ name: String, _ condition: Bool) {
             if condition { print("ok  \(name)") }
             else { failures += 1; print("FAIL  \(name)") }
         }
         _ = NSApplication.shared
+        checkTerminalDrafts(check)
         checkTerminalClicks(check)
         check("a delivered Fn shortcut still starts live speech without Accessibility",
-              DictationAccess.resolve(model: .full, microphone: true, speech: false, accessibility: false) == .preview)
+              DictationAccess.resolve(model: .full, microphone: true, speech: false, accessibility: false) == .copy)
         check("with Accessibility the same shortcut uses automatic insertion",
               DictationAccess.resolve(model: .full, microphone: true, speech: false, accessibility: true) == .insert)
         if case .blocked(let message) = DictationAccess.resolve(model: .nano, microphone: false, speech: true, accessibility: true) {

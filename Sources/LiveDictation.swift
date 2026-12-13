@@ -225,9 +225,9 @@ struct InlineDraft {
     }
 }
 
-// Reserve only bare Escape while the notice is visible. A global NSEvent
-// monitor alone would also send Escape to the app underneath the notice.
-private final class NoticeEscape {
+// Reserve bare Escape while cancelling a Terminal draft or dismissing a
+// notice. A global NSEvent monitor alone would also send Escape to the CLI.
+final class DictationEscape {
     private var key: EventHotKeyRef?
     private var handler: EventHandlerRef?
     private let dismiss: @MainActor () -> Void
@@ -242,7 +242,7 @@ private final class NoticeEscape {
                   GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
                                     nil, MemoryLayout<EventHotKeyID>.size, nil, &id) == noErr,
                   id.signature == 0x4C444553, id.id == 1 else { return OSStatus(eventNotHandledErr) }
-            let shortcut = Unmanaged<NoticeEscape>.fromOpaque(context).takeUnretainedValue()
+            let shortcut = Unmanaged<DictationEscape>.fromOpaque(context).takeUnretainedValue()
             MainActor.assumeIsolated { shortcut.dismiss() }
             return noErr
         }, 1, &kind, Unmanaged.passUnretained(self).toOpaque(), &handler)
@@ -262,7 +262,7 @@ final class LivePreview {
     static let recoveryDuration: TimeInterval = 5
     var placement: DictationPlacement?
     private var hideWork: DispatchWorkItem?
-    private var escape: NoticeEscape?
+    private var escape: DictationEscape?
     private(set) var showingRecovery = false
     private let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 450, height: 94),
                                 styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -287,17 +287,13 @@ final class LivePreview {
         panel.contentView = background
     }
 
-    func show(_ text: String) {
+    func notice(_ text: String) {
         cancelNotice()
         guard let placement else { return }
         label.stringValue = String(text.suffix(170))
         label.font = .systemFont(ofSize: 14, weight: .medium)
         panel.setFrameOrigin(placement.origin(width: panel.frame.width, bottom: 64))
         panel.orderFrontRegardless()
-    }
-
-    func notice(_ text: String) {
-        show(text)
         hideAfter(2.5)
     }
 
@@ -326,7 +322,7 @@ final class LivePreview {
         panel.setFrameOrigin(screen.origin(width: panel.frame.width, bottom: 64))
         panel.orderFrontRegardless()
         showingRecovery = true
-        escape = NoticeEscape { [weak self] in self?.hide() }
+        escape = DictationEscape { [weak self] in self?.hide() }
         hideAfter(Self.recoveryDuration)
     }
 

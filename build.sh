@@ -34,6 +34,7 @@ PLIST
 swiftc -parse-as-library -O \
   "$ROOT/Sources/RecordingIndicator.swift" \
   "$ROOT/Sources/LiveDictation.swift" \
+  "$ROOT/Sources/TerminalDraft.swift" \
   "$ROOT/Sources/ModelCatalog.swift" \
   "$ROOT/Sources/FisprWlow.swift" \
   -framework AppKit -framework AVFoundation -framework ApplicationServices \

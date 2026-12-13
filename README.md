@@ -31,13 +31,15 @@ Choose Cohere Transcribe 2 or its smaller Nano version. Both use the built-in cl
 
 Set the Mac's Globe key action to Do Nothing if it opens the emoji picker. While Wispr Flow runs, the Globe option temporarily uses Control + Shift + Space. Choose **Use Globe / Fn and quit Wispr Flow** from the LD menu to switch back.
 
-Live updates need a standard editable field with a readable value, a cursor and writable selected text. If you type at the end of a live draft, the draft continues to update before your notes. If text was already selected or the app lacks inline editing, you may see a preview until release. Moving the cursor or editing elsewhere stops automatic edits.
+The LD meter stays visible while you speak. There is no floating transcript. In a standard editable field, the words appear at the cursor. If you type at the end of a live draft, the draft continues to update before your notes. If text was already selected or the field lacks inline editing, insertion waits until you finish. Moving the cursor or editing elsewhere stops automatic edits.
 
 If Local Dictation can't insert the text, it copies the full transcript to your clipboard. Press **⌘V** to paste it anywhere. A notice disappears after five seconds. **Escape** dismisses it early and leaves the text on your clipboard. If you saw part of the draft appear in the original field, check for duplicate text before you paste. If the clipboard is unavailable, choose **Recover dictation…** in the LD menu.
 
-In Apple Terminal, you can start speaking first. While you record, click once in the text area of the window you want. You can click the same prompt again or pick a different window. If Terminal is still switching windows when you release the mouse, Local Dictation checks the clicked prompt again when you finish speaking. If a draft already appeared in another app, Local Dictation won't paste a second copy into Terminal.
+In Apple Terminal, focus the prompt or click it just as you start speaking. Local Dictation waits about a second before it types in the original window. A click can choose another window until the first words appear. Once a draft appears, keep that prompt in focus. Switching windows stops updates and prevents a second copy.
 
-Keep that prompt in focus. You can type letters and spaces while you speak. Finish with Fn to paste once. Local Dictation checks the window and text area, so new output can scroll by. A drag, a click outside the text area, a navigation key, a shortcut or a switch to another app blocks the paste. The microphone stays on. If you select text or use Secure Keyboard Entry, the app skips the paste. Terminal gets one line, even for lists, so a line break can't run a command.
+In a Codex CLI prompt inside tmux, words appear as you speak. Local Dictation checks the visible text up to the cursor before it corrects a word. You can type notes at the end of the draft. Fn finishes the text and leaves it in the prompt. Escape removes the draft only if the app can verify all of it. For a long draft, some words can scroll out of view.
+
+Live Terminal edits require Homebrew tmux on its default server with `focus-events` on and one focused client. If the prompt does not support live edits, Local Dictation pastes once when you finish. If it loses track of an existing draft, it copies the transcript for recovery. A drag, a click outside the text area, a navigation key, a shortcut or an app switch stops automatic insertion. The microphone stays on. If you select text or use Secure Keyboard Entry, the app skips insertion. Terminal gets one line, even for lists. Local Dictation never presses Return.
 
 ## Build and run
 
@@ -64,7 +66,7 @@ open "$HOME/Applications/Local Dictation.app"
 
 The app stays in the menu bar. Choose Quit Local Dictation from its menu to close it.
 
-If you start the app at login, open the installed copy without arguments. A changed ad-hoc signature can make macOS ask for access again after an update. Your model and shortcut stay selected. If macOS still delivers Fn but blocks automatic paste, live dictation previews your words and copies the transcript when you finish. Choose **Check permissions…** in the LD menu to restore automatic paste.
+If you start the app at login, open the installed copy without arguments. A changed ad-hoc signature can make macOS ask for access again after an update. Your model and shortcut stay selected. If macOS still delivers Fn but blocks automatic insertion, live dictation copies the transcript when you finish. Choose **Check permissions…** in the LD menu to restore automatic insertion.
 
 If you have an earlier build, quit Fispr Wlow before opening Local Dictation. The new display name keeps the old bundle identifier and settings, so your choices carry over. Remove the old `~/Applications/Fispr Wlow.app` copy after confirming the new app opens.
 
@@ -102,14 +104,14 @@ The Whisper models support English. Each card shows its model-file download and 
 - Transcript history is off by default. Turn it on in Settings to keep the last 100 transcripts (formatted text for live dictation, raw speech for review mode) in this Mac account.
 - In review mode, cleanup text is shown next to the recognized text. If cleanup changes a recognized number or capitalized name, only the original is offered.
 - In Review, select text and press **⌘C** to copy it. **⌘A**, **⌘V** and **⌘X** select all, paste and cut in the active field.
-- Automatic insertion checks that the original field or the Terminal prompt you clicked still has focus. It pastes without pressing Return and restores the previous clipboard if it hasn't changed. Text you copy yourself stays on the clipboard.
+- Automatic insertion checks that the original field or the Terminal prompt you clicked still has focus. Live Codex edits use a temporary tmux buffer and leave the Mac clipboard alone. The app reads the visible cursor row and up to ten preceding rows for wrapped prompts. It does not save those rows. A final paste restores the previous clipboard if it hasn't changed.
 - You can change permissions in System Settings. All models need Microphone. Apple Speech also needs Speech Recognition. Automatic insertion needs Accessibility.
 - The app supports English and four shortcut choices. Holds and review mode recordings stop after 90 seconds.
 - Local model install needs an internet connection. Audio and transcript inference do not.
 
 ## Checks
 
-To check the last insertion, run `defaults read com.gmperkinsmba.fisprwlow setupStatus`. The insertion status shows whether Local Dictation sent the paste shortcut or why it stopped. It doesn't include dictated text, clipboard data or window titles.
+To check the last insertion, run `defaults read com.gmperkinsmba.fisprwlow setupStatus`. The insertion status shows whether Local Dictation edited the prompt, sent the paste shortcut or stopped. It doesn't include dictated text, clipboard data or window titles.
 
 Run the local core checks:
 

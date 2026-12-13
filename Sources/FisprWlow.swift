@@ -207,14 +207,14 @@ enum CaptureError: LocalizedError {
 }
 
 enum DictationAccess: Equatable {
-    case insert, preview, blocked(String)
+    case insert, copy, blocked(String)
 
     static func resolve(model: SpeechModel, microphone: Bool, speech: Bool, accessibility: Bool) -> Self {
         guard microphone else { return .blocked("Allow Microphone for Local Dictation in System Settings.") }
         if model == .apple && !speech { return .blocked("Allow Speech Recognition for Local Dictation in System Settings.") }
         if accessibility { return .insert }
         // macOS can deliver Fn even when it denies permission to edit another app.
-        if model.live { return .preview }
+        if model.live { return .copy }
         return .blocked("Allow Accessibility for Local Dictation in System Settings.")
     }
 }
@@ -249,17 +249,19 @@ struct FocusedEditTarget {
     var isTerminal: Bool { terminalWindow != nil }
     private(set) var signature: FocusSignature
     private(set) var draft: InlineDraft?
+    private(set) var terminalDraft = TerminalDraft()
     private(set) var interrupted = false
     private var typing = false
 
     enum Revision { case inserted, unsupported, changed }
 
     #if FISPR_TEST
-    static func fixture(element: AXUIElement, window: AXUIElement?, draft: InlineDraft? = nil) -> FocusedEditTarget {
+    static func fixture(element: AXUIElement, window: AXUIElement?, draft: InlineDraft? = nil,
+                        terminalDraft: TerminalDraft = TerminalDraft()) -> FocusedEditTarget {
         let signature = FocusSignature(role: "AXTextArea", subrole: "", valueDigest: Data(),
                                        selectedRange: NSRange(location: 0, length: 0))
         return FocusedEditTarget(processID: 123, element: element, terminalWindow: window,
-                                 signature: signature, draft: draft)
+                                 signature: signature, draft: draft, terminalDraft: terminalDraft)
     }
     #endif
 
@@ -278,6 +280,7 @@ struct FocusedEditTarget {
     mutating func noteKey(_ event: NSEvent) {
         if Self.isTyping(event) {
             typing = true
+            if isTerminal, let characters = event.characters { terminalDraft.noteTyping(characters) }
         } else {
             typing = false
             interruptTerminal()
@@ -320,7 +323,13 @@ struct FocusedEditTarget {
 
     mutating func revise(_ text: String) -> Revision {
         guard !interrupted, isStillFocused() || acceptTypedInsertion() else { interrupted = true; return .changed }
-        if isTerminal { return .unsupported }
+        if isTerminal {
+            let target = self
+            if terminalDraft.update(Self.terminalLine(text), terminal: processID,
+                                    stillFocused: { target.isStillFocused() }) { return .inserted }
+            // A final whole-transcript paste is safe only before the first live edit.
+            return terminalDraft.started ? .changed : .unsupported
+        }
         var editable = DarwinBoolean(false)
         for name in [kAXSelectedTextAttribute, kAXSelectedTextRangeAttribute] {
             guard AXUIElementIsAttributeSettable(element, name as CFString, &editable) == .success,
@@ -356,7 +365,7 @@ struct FocusedEditTarget {
         guard var area = hit(in: AXUIElementCreateSystemWide()) else { return nil }
         var pid: pid_t = 0
         guard AXUIElementGetPid(area, &pid) == .success else { return nil }
-        // The preview and meter ignore mouse events, but Accessibility may hit them.
+        // The notice and meter ignore mouse events, but Accessibility may hit them.
         if pid == getpid(), let primary = NSScreen.screens.first,
            NSApp.windows.contains(where: {
                $0.isVisible && $0.ignoresMouseEvents &&
@@ -406,6 +415,11 @@ struct FocusedEditTarget {
         click.finish(target: &selected)
         guard let selected, CFEqual(selected.element, target.element), selected.isStillFocused() else {
             return "The center of the window does not match the focused Terminal text area."
+        }
+        let tmux = Tmux()
+        if let prompt = tmux.frontPrompt(terminal: target.processID),
+           tmux.beforeCursor(prompt, continuing: false) != nil, tmux.matches(prompt) {
+            return "Terminal hit test and live Codex prompt match."
         }
         return "Terminal hit test and paste destination match."
     }
@@ -508,11 +522,12 @@ struct TerminalClick {
     }
 
     // A background Terminal window can still be activating at mouse-up. Only
-    // the area actually clicked may take the pending paste when recording stops.
-    mutating func finish(target: inout FocusedEditTarget?, buttonDown: Bool = NSEvent.pressedMouseButtons & 1 != 0,
+    // the area actually clicked may take the next live update or final paste.
+    mutating func finish(target: inout FocusedEditTarget?, final: Bool = true,
+                         buttonDown: Bool = NSEvent.pressedMouseButtons & 1 != 0,
                          hitTest: @MainActor (CGPoint) -> AXUIElement? = FocusedEditTarget.terminalArea,
                          capture: @MainActor () -> FocusedEditTarget? = FocusedEditTarget.captureTerminal) {
-        defer { cancel() }
+        defer { if final || target != nil { cancel() } }
         guard target == nil, !buttonDown else { return }
         // A window activation can consume mouse-up. Require the same hit and
         // a released button before accepting a press without its paired event.
@@ -529,6 +544,16 @@ struct TerminalClick {
                          capture: @MainActor () -> FocusedEditTarget? = FocusedEditTarget.captureTerminal) -> Bool {
         let down = pressed
         cancel()
+        // Once the prompt contains speech, never send the same words to a
+        // second window. A click back on this composer must still pass the
+        // pane and cursor checks on the next update.
+        if let current = target, current.terminalDraft.started {
+            guard recording, [.leftMouseDown, .leftMouseUp].contains(event.type),
+                  event.clickCount <= 1, event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+                  let point = event.cgEvent?.location, let area = hitTest(point), CFEqual(area, current.element)
+            else { target?.interruptTerminal(); return false }
+            return false
+        }
         if event.type != .leftMouseUp { target?.interruptTerminal() }
         guard recording, event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
               target?.draft?.rendered.isEmpty != false, let point = event.cgEvent?.location else { return false }
@@ -1139,7 +1164,8 @@ final class FisprApp: NSObject, NSApplicationDelegate {
     private let capture = DictationCapture()
     private let live = LiveWorker()
     private let preview = LivePreview()
-    private var previewOnly = false
+    private var terminalStart = Date.distantPast
+    private var cancelKey: DictationEscape?
     private var globeBusy: Bool {
         binding.keyCode == 63 && !NSRunningApplication.runningApplications(withBundleIdentifier: "com.electron.wispr-flow").isEmpty
     }
@@ -1307,10 +1333,9 @@ final class FisprApp: NSObject, NSApplicationDelegate {
     private func handleHotkey(_ event: NSEvent) {
         if [.leftMouseDown, .leftMouseUp, .leftMouseDragged, .rightMouseDown, .otherMouseDown].contains(event.type) {
             if terminalClick.handle(event, recording: captureActive && held && captureSpeechModel.live, target: &focusedTarget) {
-                previewOnly = true
+                terminalStart = .distantPast
                 preview.placement = DictationPlacement.capture(focusedTarget?.processID)
                 indicator.move(to: preview.placement)
-                if !latestPartial.isEmpty { preview.show(latestPartial) }
             }
             return
         }
@@ -1321,8 +1346,7 @@ final class FisprApp: NSObject, NSApplicationDelegate {
             return
         }
         if event.type == .keyDown, event.keyCode == 53, activeSessionID != nil {
-            if captureSpeechModel.live { _ = focusedTarget?.revise("") }
-            invalidateSession()
+            cancelRecording()
             return
         }
         if event.type == .keyDown {
@@ -1359,6 +1383,13 @@ final class FisprApp: NSObject, NSApplicationDelegate {
             guard !event.isARepeat else { return }
             startHolding()
         }
+    }
+
+    private func cancelRecording() {
+        guard activeSessionID != nil else { return }
+        if captureSpeechModel.live { _ = focusedTarget?.revise("") }
+        insertionStatus = "cancelled"
+        invalidateSession()
     }
 
     private func handleGlobe(_ action: GlobeGesture.Action) {
@@ -1406,7 +1437,7 @@ final class FisprApp: NSObject, NSApplicationDelegate {
             guard activeSessionID == nil else { return }
         }
         latestPartial = ""
-        previewOnly = false
+        terminalStart = .distantPast
         terminalClick.cancel()
         if let previous = activeSessionID { RuntimeBridge.cancelSession(previous) }
         if captureActive { captureActive = false; capture.cancel() }
@@ -1461,8 +1492,9 @@ final class FisprApp: NSObject, NSApplicationDelegate {
                     if access == .insert, let processID = NSWorkspace.shared.frontmostApplication?.processIdentifier {
                         self.focusedTarget = FocusedEditTarget.capture(processID: processID, live: model.live)
                     } else { self.focusedTarget = nil }
-                    // Terminal receives no partial edits. Check its focus at paste time.
-                    self.previewOnly = self.focusedTarget?.isTerminal == true
+                    // Give the user time to click the intended Terminal window
+                    // before committing any words to the original prompt.
+                    self.terminalStart = Date(timeIntervalSinceNow: 0.9)
                     let audio = model.live ? self.live.begin(sessionID) : nil
                     let level = MicrophoneLevel()
                     let handsFree = self.gesture.latched
@@ -1503,6 +1535,7 @@ final class FisprApp: NSObject, NSApplicationDelegate {
         indicator.hide()
         if wasLatched { rebuildMenu() }
         live.cancel()
+        cancelKey = nil
         preview.hide()
         let oldSession = activeSessionID
         sessions.invalidate()
@@ -1646,22 +1679,35 @@ final class FisprApp: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    private func receivedLive(_ id: UInt64, text: String, final: Bool, heard: Bool) {
+    private func receivedLive(_ id: UInt64, text: String, final: Bool, heard: Bool, retry: Bool = true) {
         guard isCurrentSession(id) else { return }
         latestPartial = text
-        if !final && text.isEmpty { return }
-        let state: FocusedEditTarget.Revision
-        if previewOnly { state = .unsupported }
-        else { state = focusedTarget?.revise(text) ?? .unsupported }
         if !final {
-            switch state {
-            case .inserted: break
-            case .unsupported: previewOnly = true; preview.show(text)
-            case .changed: preview.show(text)
+            guard held, !text.isEmpty else { return }
+            terminalClick.finish(target: &focusedTarget, final: false)
+            if focusedTarget?.isTerminal == true && Date() < terminalStart { return }
+        }
+        let state = focusedTarget?.revise(text) ?? .unsupported
+        if !final {
+            if focusedTarget?.terminalDraft.started == true, cancelKey == nil {
+                // Consume Escape before Codex can treat it as a request to stop its agent.
+                cancelKey = DictationEscape { [weak self] in self?.cancelRecording() }
+                insertionStatus = "live Terminal draft"
+                refreshStatus()
+            }
+            return
+        }
+        // Fn can be released before Codex has drawn the last partial. Recheck
+        // once, without replaying an edit that might already have been sent.
+        if retry, state == .changed, let target = focusedTarget, !target.interrupted,
+           target.terminalDraft.started, !target.terminalDraft.uncertain {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+                self?.receivedLive(id, text: text, final: true, heard: heard, retry: false)
             }
             return
         }
         defer { refreshStatus() }
+        cancelKey = nil
         preview.hide()
         sessions.invalidate()
         activeSessionID = nil
@@ -1678,7 +1724,7 @@ final class FisprApp: NSObject, NSApplicationDelegate {
         guard !text.isEmpty else { insertionStatus = "empty"; return }
         if preferences.keepHistory { saveHistory(text) }
         switch state {
-        case .inserted: insertionStatus = "inserted"
+        case .inserted: insertionStatus = target?.isTerminal == true ? "inserted in Terminal" : "inserted"
         case .unsupported:
             guard let target, target.isStillFocused() else {
                 if let target { insertionStatus = target.interrupted ? "interrupted" : "focus changed" }
@@ -1874,6 +1920,7 @@ enum FactsPreserver {
 @main
 enum FisprWlowMain {
     @MainActor static func main() {
+        setlocale(LC_CTYPE, "en_US.UTF-8") // wcwidth uses the terminal's UTF-8 character widths.
         let app = NSApplication.shared
         if CommandLine.arguments.contains("--check-terminal") {
             print(FocusedEditTarget.checkTerminal())
