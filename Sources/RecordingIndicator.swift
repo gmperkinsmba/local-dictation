@@ -113,24 +113,36 @@ final class MicrophoneLevel: @unchecked Sendable {
     }
 }
 
+/// Fixed bar positions. A sudden peak can change the tallest bar by at most one point.
+struct MeterResponse {
+    static let interval: TimeInterval = 0.2
+    private(set) var level: CGFloat = 0
+
+    mutating func update(_ peak: CGFloat) {
+        let change = (peak - level) * 0.26
+        level += min(0.10, max(-0.075, change))
+    }
+
+    func height(at index: Int) -> CGFloat {
+        let weights: [CGFloat] = [1, 0.62, 0.78, 0.45, 0.65, 0.44, 0.25, 0.15]
+        return 3 + 10 * level * weights[abs(index - 7)]
+    }
+}
+
 @MainActor
 final class MeterView: NSView {
     static let size = NSSize(width: 144, height: 36)
-    private var levels = Array(repeating: CGFloat.zero, count: 15)
-    private var envelope: CGFloat = 0
+    private var response = MeterResponse()
     private var handsFree = false
 
     func reset(handsFree: Bool) {
         self.handsFree = handsFree
-        levels = levels.map { _ in 0 }
-        envelope = 0
+        response = MeterResponse()
         needsDisplay = true
     }
 
     func append(_ level: CGFloat) {
-        envelope = max(level, envelope * 0.64)
-        levels.removeFirst()
-        levels.append(envelope)
+        response.update(level)
         needsDisplay = true
     }
 
@@ -160,11 +172,11 @@ final class MeterView: NSView {
         ("LD" as NSString).draw(at: NSPoint(x: 31, y: 10), withAttributes: [
             .font: NSFont.systemFont(ofSize: 12, weight: .bold), .foregroundColor: mint
         ])
-        for (index, value) in levels.enumerated() {
-            let height = 3 + value * 19
+        NSColor.white.withAlphaComponent(0.78).setFill()
+        for index in 0..<15 {
+            let height = response.height(at: index)
             let rect = NSRect(x: 60 + CGFloat(index) * 4.75, y: bounds.midY - height / 2,
                               width: 2.75, height: height)
-            NSColor.white.withAlphaComponent(0.50 + value * 0.5).setFill()
             NSBezierPath(roundedRect: rect, xRadius: 1.375, yRadius: 1.375).fill()
         }
     }
@@ -194,7 +206,8 @@ final class RecordingIndicator {
         panel.setFrameOrigin(placement.origin(width: MeterView.size.width, bottom: 14))
         meter.reset(handsFree: handsFree)
         panel.orderFrontRegardless()
-        let tick = Timer(timeInterval: 1.0 / 24, repeats: true) { [weak self] _ in
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        let tick = Timer(timeInterval: MeterResponse.interval, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.meter.append(level.take()) }
         }
         timer = tick

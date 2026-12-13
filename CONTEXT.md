@@ -11,6 +11,7 @@ First principle: turn speech into clean text locally while users control models,
 - Dictation preferences are local app settings. Transcript history is off until enabled.
 - A capture is one microphone session. Holds and review mode stop at 90 seconds. A live double-tap session stays on until the next Fn tap, an explicit stop or cancellation, lock or sleep. The meter reads the microphone signal only while capturing. Apple Speech uses the live stream in memory. Cohere uses a persistent local worker with one partial in flight. It releases the session audio and interim text on finalization or cancellation. Whisper uses a temporary WAV that is deleted after inference or cancellation.
 - Model files live in the user's Application Support folder, outside this repository.
+- The LD meter samples the peak microphone level five times per second. The bars stay in place and change height by at most one point per sample. The meter stays still with Reduce Motion enabled.
 - Earlier builds used the display name Fispr Wlow. The display name is now Local Dictation. Keep bundle identifier `com.gmperkinsmba.fisprwlow` and the `~/Library/Application Support/Fispr Wlow` data folder unchanged so existing settings, models, and opt-in history remain available.
 
 ## Invariants

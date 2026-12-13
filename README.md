@@ -25,7 +25,7 @@ Choose Cohere Transcribe 2 or its smaller Nano version. Both use the built-in cl
 
 ## Globe shortcuts
 
-- Hold Fn to talk. Release it to finish. Look for the green LD meter near the bottom of the display with your active window. The bars respond to your voice.
+- Hold Fn to talk. Release it to finish. Look for the green LD meter near the bottom of the display with your active window. The bars stay in place and change height gradually. If you turn on Reduce Motion in macOS, the bars stay still.
 - Double-tap Fn to keep recording. A lock replaces the dot. Tap Fn again to finish, or choose **Finish hands-free dictation** from the LD menu. Live hands-free sessions continue past 90 seconds. Locking the Mac or putting it to sleep stops recording.
 - A single quick tap by itself discards the audio. Escape cancels a recording and removes the live draft if the field still matches.
 

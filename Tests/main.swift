@@ -118,6 +118,15 @@ enum TestMain {
         let quiet = MicrophoneLevel.normalized(0.003)
         check("whisper visible above silence", MicrophoneLevel.normalized(0) == 0 && quiet > 0 && quiet < MicrophoneLevel.normalized(0.04))
         check("meter bounds loud inputs", MicrophoneLevel.normalized(1) == 1)
+        var meter = MeterResponse()
+        meter.update(1)
+        check("a sudden loud input changes the meter by at most one point", meter.level > 0 && meter.level * 10 <= 1)
+        check("the meter moves at most five times a second", MeterResponse.interval >= 0.2)
+        for _ in 0..<18 { meter.update(1) }
+        let loud = meter.level
+        meter.update(0)
+        check("the meter eases down after speech", loud > 0.8 && meter.level >= loud - 0.1)
+        check("bars stay in place", meter.height(at: 3) == meter.height(at: 11) && meter.height(at: 7) <= 14)
         let format = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1)!
         let waveform = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 480)!
         waveform.frameLength = 480
