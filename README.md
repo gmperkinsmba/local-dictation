@@ -23,7 +23,13 @@ Choose Cohere Transcribe 2 or its smaller Nano version. Both use the built-in cl
 - Say "numbered list, number one, call Lee, number two, confirm the date." For bullets, say "bullet points, call Lee, next bullet, confirm the date."
 - Choose **Learn a correction** in the LD menu for a recurring mishearing. Enter the words you saw and their replacement. Leave the replacement blank to remove the entry. These spellings apply on the next hold and stay in the local vocabulary file. They do not retrain the speech model.
 
-The shortcut records only while held, up to 90 seconds. Escape stops a recording and removes the live draft if the field still matches. Set the Mac's Globe key action to Do Nothing if it opens the emoji picker. While Wispr Flow runs, the Globe option temporarily uses Control + Shift + Space. Choose **Use Globe / Fn and quit Wispr Flow** from the LD menu to switch back.
+## Globe shortcuts
+
+- Hold Fn to talk. Release it to finish. The small meter above the Dock shows a green dot and responds to the microphone level.
+- Double-tap Fn to keep recording. A lock replaces the dot. Tap Fn again to finish, or choose **Finish hands-free dictation** from the LD menu. Live hands-free sessions continue past 90 seconds. Locking the Mac or putting it to sleep stops recording.
+- A single quick tap by itself discards the audio. Escape cancels a recording and removes the live draft if the field still matches.
+
+ Set the Mac's Globe key action to Do Nothing if it opens the emoji picker. While Wispr Flow runs, the Globe option temporarily uses Control + Shift + Space. Choose **Use Globe / Fn and quit Wispr Flow** from the LD menu to switch back.
 
 Live updates need a standard editable field with a readable value, a cursor and writable selected text. If text was already selected or the app lacks inline editing, you may see a preview until release. If the original field can't be verified, copy the transcript from Review. Moving the cursor or changing the field stops further edits. Earlier live text may remain in the field.
 
@@ -89,7 +95,7 @@ The Whisper models support English. Each card shows its model-file download and 
 - In review mode, cleanup text is shown next to the recognized text. If cleanup changes a recognized number or capitalized name, only the original is offered.
 - Insertion checks that the original app is still running and focused. It pastes text without pressing Return. The prior plain-text clipboard item is restored when macOS permits it.
 - Global shortcut, microphone, and Apple Speech permissions can be changed in System Settings. If a permission is denied, dictation stops.
-- The app supports English, 90-second captures and four shortcut choices.
+- The app supports English and four shortcut choices. Holds and review mode recordings stop after 90 seconds.
 - Local model install needs an internet connection. Audio and transcript inference do not.
 
 ## Checks

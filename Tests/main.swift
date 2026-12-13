@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import Foundation
 
 @main
@@ -77,6 +78,35 @@ enum TestMain {
         check("changed field selection is rejected", focus != movedSelection)
         check("changed field contents are rejected", focus != changedValue)
         check("secure text fields are rejected", secureFocus.isSecure && !secureFocus.isEditable)
+        var fn = GlobeGesture()
+        check("Fn press prepares a hold", fn.transition(down: true, time: 1) == .prepareHold)
+        check("duplicate key-down cannot latch", fn.transition(down: true, time: 1.05) == .none)
+        check("holding then releasing stops", fn.transition(down: false, time: 1.8) == .finish && !fn.latched)
+        _ = fn.transition(down: true, time: 1.9)
+        check("a single tap discards audio", fn.transition(down: false, time: 2) == .discardTap)
+        check("second tap starts hands-free", fn.transition(down: true, time: 2.2) == .latch && fn.latched)
+        check("hands-free survives second release", fn.transition(down: false, time: 2.25) == .none && fn.latched)
+        check("normal typing will not imitate a stop tap", fn.interrupt() == .none && fn.latched)
+        check("next tap stops once", fn.transition(down: true, time: 97) == .finish && !fn.latched &&
+              fn.transition(down: false, time: 97.1) == .none)
+        check("another hold works immediately", fn.transition(down: true, time: 97.2) == .prepareHold)
+        check("Fn combination cancels a hold", fn.interrupt() == .cancel && fn.transition(down: false, time: 97.35) == .none)
+        _ = fn.transition(down: true, time: 98)
+        _ = fn.transition(down: false, time: 98.1)
+        check("two separated taps do not latch", fn.transition(down: true, time: 98.9) == .prepareHold)
+        _ = fn.transition(down: false, time: 99)
+        _ = fn.interrupt()
+        check("a key between taps breaks the pair", fn.transition(down: true, time: 99.1) == .prepareHold)
+        let gauge = MicrophoneLevel()
+        let quiet = MicrophoneLevel.normalized(0.003)
+        check("whisper visible above silence", MicrophoneLevel.normalized(0) == 0 && quiet > 0 && quiet < MicrophoneLevel.normalized(0.04))
+        check("meter bounds loud inputs", MicrophoneLevel.normalized(1) == 1)
+        let format = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1)!
+        let waveform = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 480)!
+        waveform.frameLength = 480
+        for i in 0..<480 { waveform.floatChannelData![0][i] = i % 2 == 0 ? 0.003 : -0.003 }
+        gauge.ingest(waveform)
+        check("microphone buffer produces a real peak then clears", abs(gauge.take() - quiet) < 0.001 && gauge.take() == 0)
         check("Globe uses Fn key code and label", HotkeyState.globe.keyCode == 63 && HotkeyState.globe.label == "Globe / Fn")
         check("only streaming choices enable live mode", SpeechModel.allCases.filter(\.live) == [.nano, .full])
         check("no partial replacement of highlighted text", InlineDraft(value: "abc", selection: NSRange(location: 0, length: 1)) == nil)

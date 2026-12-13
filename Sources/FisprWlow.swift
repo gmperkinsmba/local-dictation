@@ -26,7 +26,8 @@ final class DictationCapture {
     private var sessionID: UInt64 = 0
     private var captureModel: SpeechModel = .apple
 
-    func start(model: SpeechModel, sessionID: UInt64, live: PCMInbox? = nil) throws {
+    func start(model: SpeechModel, sessionID: UInt64, live: PCMInbox? = nil,
+               level: MicrophoneLevel, handsFree: Bool) throws {
         guard !engine.isRunning else { return }
         self.sessionID = sessionID
         self.captureModel = model
@@ -83,6 +84,7 @@ final class DictationCapture {
 
         input.installTap(onBus: 0, bufferSize: 2_048, format: sourceFormat) { [weak self] buffer, _ in
             guard let self else { return }
+            level.ingest(buffer)
             self.request?.append(buffer)
             if let converter = self.converter {
                 let ratio = 16_000 / max(1, sourceFormat.sampleRate)
@@ -106,6 +108,8 @@ final class DictationCapture {
         tapInstalled = true
         engine.prepare()
         try engine.start()
+        // Live recognition keeps a rolling audio window. A latched session ends on the next tap.
+        if model.live && handsFree { return }
         let work = DispatchWorkItem { [weak self] in
             self?.onLimit?(sessionID)
         }
@@ -865,6 +869,8 @@ final class FisprApp: NSObject, NSApplicationDelegate {
         binding.keyCode == 63 && !NSRunningApplication.runningApplications(withBundleIdentifier: "com.electron.wispr-flow").isEmpty
     }
     private var activeBinding: HotkeyState { globeBusy ? HotkeyState() : binding }
+    private var gesture = GlobeGesture()
+    private let indicator = RecordingIndicator()
     private var globeStart: DispatchWorkItem?
     private var authorizationCheck: Timer?
     private var preferences = DictationPreferences()
@@ -920,6 +926,12 @@ final class FisprApp: NSObject, NSApplicationDelegate {
         for notification in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
             NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(workspaceChanged(_:)), name: notification, object: nil)
         }
+        for notification in [NSWorkspace.willSleepNotification, NSWorkspace.sessionDidResignActiveNotification,
+                             NSWorkspace.screensDidSleepNotification] {
+            NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(stopForSleep), name: notification, object: nil)
+        }
+        DistributedNotificationCenter.default().addObserver(self, selector: #selector(stopForSleep),
+                                                             name: Notification.Name("com.apple.screenIsLocked"), object: nil)
         if CommandLine.arguments.contains("--permissions") { requestPermissions() }
         if !UserDefaults.standard.bool(forKey: "configured") { openSettings(onboarding: true) }
     }
@@ -958,9 +970,15 @@ final class FisprApp: NSObject, NSApplicationDelegate {
     private func rebuildMenu() {
         guard let statusItem else { return }
         let menu = NSMenu()
-        let tip = NSMenuItem(title: "Hold \(activeBinding.label) to dictate", action: nil, keyEquivalent: "")
+        let tip = NSMenuItem(title: activeBinding.keyCode == 63 ? "Hold Fn to talk or double-tap for hands-free" :
+                                "Hold \(activeBinding.label) to dictate", action: nil, keyEquivalent: "")
         tip.isEnabled = false
         menu.addItem(tip)
+        if gesture.latched {
+            let stop = NSMenuItem(title: "Finish hands-free dictation", action: #selector(finishHandsFree), keyEquivalent: "")
+            stop.target = self
+            menu.addItem(stop)
+        }
         if globeBusy {
             let use = NSMenuItem(title: "Use Globe / Fn and quit Wispr Flow", action: #selector(takeGlobe), keyEquivalent: "")
             use.target = self
@@ -999,25 +1017,21 @@ final class FisprApp: NSObject, NSApplicationDelegate {
             invalidateSession()
             return
         }
-        if binding.keyCode == 63 && event.keyCode != 63 && event.keyCode != 49 &&
-            !event.modifierFlags.contains(.function) { return }
-        let binding = activeBinding
         if binding.keyCode == 63 {
-            if event.type == .flagsChanged && event.keyCode == 63 {
-                globeStart?.cancel()
-                globeStart = nil
-                if event.modifierFlags.contains(.function) {
-                    guard event.modifierFlags.intersection([.command, .option, .shift, .control]).isEmpty else { return }
-                    let work = DispatchWorkItem { [weak self] in self?.startHolding() }
-                    globeStart = work
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.07, execute: work)
-                } else if held { endHolding() }
-            } else if event.type == .keyDown && event.modifierFlags.contains(.function) {
-                globeStart?.cancel()
-                if held { invalidateSession() }
+            if event.keyCode == 63 && event.type == .flagsChanged && !globeBusy {
+                let down = event.modifierFlags.contains(.function)
+                let modifiers = event.modifierFlags.intersection([.command, .option, .shift, .control])
+                if down && !modifiers.isEmpty { handleGlobe(gesture.interrupt()); return }
+                handleGlobe(gesture.transition(down: down, time: event.timestamp))
+                return
             }
-            return
+            // Typing, Fn shortcuts and other modifiers break a pending double tap.
+            if event.type == .keyDown || event.type == .flagsChanged {
+                handleGlobe(gesture.interrupt())
+            }
+            if event.keyCode != 49 || !globeBusy { return }
         }
+        let binding = activeBinding
         if binding.keyCode == 54 {
             guard event.type == .flagsChanged && event.keyCode == 54 else { return }
             if event.modifierFlags.contains(.command) { startHolding() }
@@ -1034,6 +1048,38 @@ final class FisprApp: NSObject, NSApplicationDelegate {
             startHolding()
         }
     }
+
+    private func handleGlobe(_ action: GlobeGesture.Action) {
+        switch action {
+        case .none: break
+        case .prepareHold:
+            globeStart?.cancel()
+            let work = DispatchWorkItem { [weak self] in self?.startHolding() }
+            globeStart = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.09, execute: work)
+        case .discardTap, .cancel:
+            globeStart?.cancel()
+            if held {
+                if captureSpeechModel.live { _ = focusedTarget?.revise("") }
+                invalidateSession(resetGesture: action == .cancel)
+            }
+        case .latch:
+            globeStart?.cancel()
+            startHolding()
+            if held { rebuildMenu() } else { gesture = GlobeGesture() }
+        case .finish:
+            globeStart?.cancel()
+            endHolding()
+        }
+    }
+
+    @objc private func stopForSleep() {
+        if held { endHolding() }
+        globeStart?.cancel()
+        gesture = GlobeGesture()
+    }
+
+    @objc private func finishHandsFree() { endHolding() }
 
     private func startHolding() {
         guard !held else { return }
@@ -1061,6 +1107,10 @@ final class FisprApp: NSObject, NSApplicationDelegate {
     private func endHolding() {
         guard held else { return }
         held = false
+        gesture = GlobeGesture()
+        indicator.hide()
+        rebuildMenu()
+        refreshStatus()
         if captureActive {
             captureActive = false
             statusItem.button?.title = "LD"
@@ -1092,10 +1142,15 @@ final class FisprApp: NSObject, NSApplicationDelegate {
                         self.focusedTarget = FocusedEditTarget.capture(processID: processID)
                     } else { self.focusedTarget = nil }
                     let audio = model.live ? self.live.begin(sessionID) : nil
-                    try self.capture.start(model: model, sessionID: sessionID, live: audio)
+                    let level = MicrophoneLevel()
+                    let handsFree = self.gesture.latched
+                    try self.capture.start(model: model, sessionID: sessionID, live: audio, level: level, handsFree: handsFree)
+                    self.indicator.show(level: level, handsFree: handsFree)
+                    self.refreshStatus()
                     self.captureActive = true
                     self.statusItem.button?.title = "●"
-                    self.statusItem.button?.toolTip = "Listening on this Mac. Release the shortcut to finish."
+                    self.statusItem.button?.toolTip = handsFree ? "Hands-free. Tap Fn to finish." :
+                        "Listening on this Mac. Release the shortcut to finish."
                 } catch {
                     self.capture.cancel()
                     self.invalidateSession(matching: sessionID)
@@ -1117,15 +1172,20 @@ final class FisprApp: NSObject, NSApplicationDelegate {
         sessions.accepts(sessionID) && activeSessionID == sessionID
     }
 
-    private func invalidateSession(matching sessionID: UInt64? = nil) {
+    private func invalidateSession(matching sessionID: UInt64? = nil, resetGesture: Bool = true) {
         if let sessionID, activeSessionID != sessionID { return }
         globeStart?.cancel()
+        let wasLatched = gesture.latched
+        if resetGesture { gesture = GlobeGesture() }
+        indicator.hide()
+        if wasLatched { rebuildMenu() }
         live.cancel()
         preview.hide()
         let oldSession = activeSessionID
         sessions.invalidate()
         activeSessionID = nil
         held = false
+        refreshStatus()
         focusedTarget = nil
         if captureActive { captureActive = false }
         capture.cancel()
@@ -1137,6 +1197,7 @@ final class FisprApp: NSObject, NSApplicationDelegate {
         guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
               app.bundleIdentifier == "com.electron.wispr-flow" else { return }
         globeStart?.cancel()
+        gesture = GlobeGesture()
         if held { endHolding() }
         rebuildMenu()
         readyForDictation()
@@ -1145,6 +1206,7 @@ final class FisprApp: NSObject, NSApplicationDelegate {
     private func refreshStatus() {
         // Expose setup state without any microphone data, focused text or transcript.
         let status: [String: Any] = [
+            "mode": held ? (gesture.latched ? "hands-free" : "hold") : "idle",
             "model": preferences.speechModel.rawValue,
             "loaded": live.ready,
             "shortcut": activeBinding.label,
@@ -1292,6 +1354,7 @@ final class FisprApp: NSObject, NSApplicationDelegate {
 
     private func receivedSpeech(_ result: Result<String, Error>, sessionID: UInt64) {
         guard isCurrentSession(sessionID) else { return }
+        if held { endHolding() }
         switch result {
         case .failure(let error):
             invalidateSession(matching: sessionID)

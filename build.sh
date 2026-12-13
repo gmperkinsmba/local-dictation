@@ -27,11 +27,12 @@ cat > "$BUILD/Info.plist" <<'PLIST'
 <key>CFBundleVersion</key><string>1</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSUIElement</key><true/>
-<key>NSMicrophoneUsageDescription</key><string>Local Dictation records only while you hold your selected dictation shortcut.</string>
+<key>NSMicrophoneUsageDescription</key><string>Local Dictation records while you hold your shortcut or after you double-tap Fn. Tap Fn again to finish hands-free dictation.</string>
 <key>NSSpeechRecognitionUsageDescription</key><string>Local Dictation uses Apple Speech only when on-device recognition is available.</string>
 </dict></plist>
 PLIST
 swiftc -parse-as-library -O \
+  "$ROOT/Sources/RecordingIndicator.swift" \
   "$ROOT/Sources/LiveDictation.swift" \
   "$ROOT/Sources/ModelCatalog.swift" \
   "$ROOT/Sources/FisprWlow.swift" \

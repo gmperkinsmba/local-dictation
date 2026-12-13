@@ -239,7 +239,7 @@ final class LivePreview {
     func show(_ text: String) {
         guard let screen = NSScreen.main else { return }
         label.stringValue = String(text.suffix(170))
-        panel.setFrameOrigin(NSPoint(x: screen.visibleFrame.midX - 225, y: screen.visibleFrame.minY + 50))
+        panel.setFrameOrigin(NSPoint(x: screen.visibleFrame.midX - 225, y: screen.visibleFrame.minY + 64))
         panel.orderFrontRegardless()
     }
 

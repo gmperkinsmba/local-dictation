@@ -48,7 +48,6 @@ class Recognition:
     def reset(self):
         self.session = None
         self.pending = bytearray()
-        self.total = 0
         self.committed = []
         self.terms = {}
         self.last_tail = ''
@@ -66,8 +65,7 @@ class Recognition:
             self.session = session
             self.terms = vocabulary(self.words)
         data = base64.b64decode(request["pcm"], validate=True)
-        self.total += len(data)
-        if len(data) % 2 or self.total > MAX_SAMPLES * 2:
+        if len(data) % 2 or len(data) > MAX_SAMPLES * 2:
             raise ValueError("Invalid audio length")
         self.pending.extend(data)
         wave = np.frombuffer(self.pending, dtype="<i2").astype(np.float32) / 32768
@@ -80,7 +78,7 @@ class Recognition:
         tail = self.last_tail
         text = " ".join(filter(None, [*self.committed, tail]))
         final = request.get("final") is True
-        rendered = format_text(text[:12000], self.terms, final)
+        rendered = format_text(text, self.terms, final)
         if final:
             self.reset()
         return {"session": session, "text": rendered, "final": final, "heard": bool(text.strip())}
