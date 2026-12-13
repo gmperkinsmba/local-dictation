@@ -1,5 +1,45 @@
 import AppKit
 import AVFoundation
+import ApplicationServices
+
+/// Accessibility uses a top-left origin. AppKit uses the bottom of the primary display.
+struct DictationPlacement {
+    let frame: CGRect
+    let centerX: CGFloat
+
+    static func appKitFrame(_ window: CGRect, primaryTop: CGFloat) -> CGRect {
+        CGRect(x: window.minX, y: primaryTop - window.maxY, width: window.width, height: window.height)
+    }
+
+    @MainActor static func capture(_ pid: pid_t?) -> DictationPlacement? {
+        let screens = NSScreen.screens
+        guard let primary = screens.first else { return nil }
+        if let pid, let window = FocusedEditTarget.focusedWindow(in: AXUIElementCreateApplication(pid)) {
+            var position = CGPoint.zero, size = CGSize.zero
+            var point: CFTypeRef?, dimensions: CFTypeRef?
+            if AXUIElementCopyAttributeValue(window, kAXPositionAttribute as CFString, &point) == .success,
+               AXUIElementCopyAttributeValue(window, kAXSizeAttribute as CFString, &dimensions) == .success,
+               let point, let dimensions, CFGetTypeID(point) == AXValueGetTypeID(),
+               CFGetTypeID(dimensions) == AXValueGetTypeID(),
+               AXValueGetValue(point as! AXValue, .cgPoint, &position),
+               AXValueGetValue(dimensions as! AXValue, .cgSize, &size) {
+                let rect = appKitFrame(CGRect(origin: position, size: size), primaryTop: primary.frame.maxY)
+                let overlaps = screens.map { ($0.visibleFrame, $0.visibleFrame.intersection(rect)) }
+                if let (frame, part) = overlaps.filter({ !$0.1.isEmpty }).max(by: {
+                    $0.1.width * $0.1.height < $1.1.width * $1.1.height
+                }) {
+                    return DictationPlacement(frame: frame, centerX: part.midX)
+                }
+            }
+        }
+        let frame = (screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? primary).visibleFrame
+        return DictationPlacement(frame: frame, centerX: frame.midX)
+    }
+
+    func origin(width: CGFloat, bottom: CGFloat) -> CGPoint {
+        CGPoint(x: max(frame.minX, min(frame.maxX - width, centerX - width / 2)), y: frame.minY + bottom)
+    }
+}
 
 /// Physical Fn transitions are flagsChanged events. A tap candidate never commits audio.
 struct GlobeGesture {
@@ -75,7 +115,7 @@ final class MicrophoneLevel: @unchecked Sendable {
 
 @MainActor
 final class MeterView: NSView {
-    static let size = NSSize(width: 114, height: 36)
+    static let size = NSSize(width: 144, height: 36)
     private var levels = Array(repeating: CGFloat.zero, count: 15)
     private var envelope: CGFloat = 0
     private var handsFree = false
@@ -117,9 +157,12 @@ final class MeterView: NSView {
             mint.setFill()
             NSBezierPath(ovalIn: NSRect(x: 15, y: 14, width: 8, height: 8)).fill()
         }
+        ("LD" as NSString).draw(at: NSPoint(x: 31, y: 10), withAttributes: [
+            .font: NSFont.systemFont(ofSize: 12, weight: .bold), .foregroundColor: mint
+        ])
         for (index, value) in levels.enumerated() {
             let height = 3 + value * 19
-            let rect = NSRect(x: 32 + CGFloat(index) * 4.75, y: bounds.midY - height / 2,
+            let rect = NSRect(x: 60 + CGFloat(index) * 4.75, y: bounds.midY - height / 2,
                               width: 2.75, height: height)
             NSColor.white.withAlphaComponent(0.50 + value * 0.5).setFill()
             NSBezierPath(roundedRect: rect, xRadius: 1.375, yRadius: 1.375).fill()
@@ -145,11 +188,10 @@ final class RecordingIndicator {
         panel.contentView = meter
     }
 
-    func show(level: MicrophoneLevel, handsFree: Bool) {
+    func show(level: MicrophoneLevel, handsFree: Bool, placement: DictationPlacement?) {
         hide()
-        guard let screen = NSScreen.main else { return }
-        panel.setFrameOrigin(NSPoint(x: screen.visibleFrame.midX - MeterView.size.width / 2,
-                                     y: screen.visibleFrame.minY + 14))
+        guard let placement else { return }
+        panel.setFrameOrigin(placement.origin(width: MeterView.size.width, bottom: 14))
         meter.reset(handsFree: handsFree)
         panel.orderFrontRegardless()
         let tick = Timer(timeInterval: 1.0 / 24, repeats: true) { [weak self] _ in

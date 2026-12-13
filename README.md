@@ -25,13 +25,15 @@ Choose Cohere Transcribe 2 or its smaller Nano version. Both use the built-in cl
 
 ## Globe shortcuts
 
-- Hold Fn to talk. Release it to finish. The small meter above the Dock shows a green dot and responds to the microphone level.
+- Hold Fn to talk. Release it to finish. Look for the green LD meter near the bottom of the display with your active window. The bars respond to your voice.
 - Double-tap Fn to keep recording. A lock replaces the dot. Tap Fn again to finish, or choose **Finish hands-free dictation** from the LD menu. Live hands-free sessions continue past 90 seconds. Locking the Mac or putting it to sleep stops recording.
 - A single quick tap by itself discards the audio. Escape cancels a recording and removes the live draft if the field still matches.
 
- Set the Mac's Globe key action to Do Nothing if it opens the emoji picker. While Wispr Flow runs, the Globe option temporarily uses Control + Shift + Space. Choose **Use Globe / Fn and quit Wispr Flow** from the LD menu to switch back.
+Set the Mac's Globe key action to Do Nothing if it opens the emoji picker. While Wispr Flow runs, the Globe option temporarily uses Control + Shift + Space. Choose **Use Globe / Fn and quit Wispr Flow** from the LD menu to switch back.
 
 Live updates need a standard editable field with a readable value, a cursor and writable selected text. If text was already selected or the app lacks inline editing, you may see a preview until release. If the original field can't be verified, copy the transcript from Review. Moving the cursor or changing the field stops further edits. Earlier live text may remain in the field.
+
+In Apple Terminal, watch the preview above the meter. Finish with Fn to paste once at the prompt. Terminal redraws its output while you speak, so the app checks the window and text area instead of comparing the scrollback. If you type, click or switch apps, the app cancels the automatic paste. It also skips the paste if you select text or use Secure Keyboard Entry. To keep a line break from running a command, Local Dictation pastes lists on one line in Terminal.
 
 ## Build and run
 

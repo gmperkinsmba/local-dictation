@@ -214,12 +214,15 @@ struct InlineDraft {
 
 @MainActor
 final class LivePreview {
+    var placement: DictationPlacement?
+    private var hideWork: DispatchWorkItem?
     private let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 450, height: 94),
                                 styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
     private let label = NSTextField(wrappingLabelWithString: "")
 
     init() {
-        panel.level = .floating
+        panel.level = .statusBar
+        panel.hidesOnDeactivate = false
         panel.ignoresMouseEvents = true
         panel.isOpaque = false
         panel.backgroundColor = .clear
@@ -237,11 +240,24 @@ final class LivePreview {
     }
 
     func show(_ text: String) {
-        guard let screen = NSScreen.main else { return }
+        hideWork?.cancel()
+        guard let placement else { return }
         label.stringValue = String(text.suffix(170))
-        panel.setFrameOrigin(NSPoint(x: screen.visibleFrame.midX - 225, y: screen.visibleFrame.minY + 64))
+        panel.setFrameOrigin(placement.origin(width: panel.frame.width, bottom: 64))
         panel.orderFrontRegardless()
     }
 
-    func hide() { panel.orderOut(nil) }
+    func notice(_ text: String) {
+        show(text)
+        let work = DispatchWorkItem { [weak self] in self?.hide() }
+        hideWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: work)
+    }
+
+    func hide() {
+        hideWork?.cancel()
+        hideWork = nil
+        label.stringValue = ""
+        panel.orderOut(nil)
+    }
 }

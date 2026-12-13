@@ -78,6 +78,23 @@ enum TestMain {
         check("changed field selection is rejected", focus != movedSelection)
         check("changed field contents are rejected", focus != changedValue)
         check("secure text fields are rejected", secureFocus.isSecure && !secureFocus.isEditable)
+        let terminal = "com.apple.Terminal"
+        let refreshed = FocusSignature(role: "AXTextArea", subrole: "", valueDigest: Data("next frame".utf8), selectedRange: NSRange(location: 10, length: 0))
+        let highlight = FocusSignature(role: "AXTextArea", subrole: "", valueDigest: Data(), selectedRange: NSRange(location: 0, length: 1))
+        check("only Terminal text areas use the live Terminal policy",
+              focus.permitsTerminalPaste(bundleID: terminal, secureInput: false) &&
+              !focus.permitsTerminalPaste(bundleID: "com.apple.TextEdit", secureInput: false))
+        check("terminal repaint preserves the destination", focus.accepts(refreshed, terminal: true))
+        check("ordinary field changes still stop dictation", !focus.accepts(refreshed, terminal: false))
+        check("Terminal rejects a selection, a secure field and secure keyboard entry",
+              !focus.accepts(highlight, terminal: true) && !focus.accepts(secureFocus, terminal: true) &&
+              !highlight.permitsTerminalPaste(bundleID: terminal, secureInput: false) &&
+              !focus.permitsTerminalPaste(bundleID: terminal, secureInput: true))
+        check("Terminal paste never contains a command separator or control key",
+              FocusedEditTarget.terminalLine("1. Blue\r\n2. Green\tThree\u{1b}\u{2028}Four") == "1. Blue 2. Green Three Four")
+        let topWindow = CGRect(x: -710, y: -1100, width: 1020, height: 800)
+        check("AX window above primary display maps to AppKit coordinates",
+              DictationPlacement.appKitFrame(topWindow, primaryTop: 982) == CGRect(x: -710, y: 1282, width: 1020, height: 800))
         var fn = GlobeGesture()
         check("Fn press prepares a hold", fn.transition(down: true, time: 1) == .prepareHold)
         check("duplicate key-down cannot latch", fn.transition(down: true, time: 1.05) == .none)

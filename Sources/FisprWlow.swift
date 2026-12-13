@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import ApplicationServices
+import Carbon.HIToolbox
 import CoreGraphics
 import CryptoKit
 import Darwin
@@ -214,20 +215,45 @@ struct FocusSignature: Equatable {
 
     var isSecure: Bool { role == "AXSecureTextField" || subrole == "AXSecureTextField" }
     var isEditable: Bool { ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"].contains(role) && !isSecure }
+
+    func permitsTerminalPaste(bundleID: String?, secureInput: Bool) -> Bool {
+        bundleID == "com.apple.Terminal" && role == "AXTextArea" && !isSecure &&
+        !secureInput && selectedRange.length == 0
+    }
+
+    func accepts(_ current: FocusSignature, terminal: Bool) -> Bool {
+        if !terminal { return self == current }
+        // Terminal redraws its buffer, including the reported caret, on each output frame.
+        return role == "AXTextArea" && !isSecure && role == current.role && subrole == current.subrole &&
+            selectedRange.length == 0 && current.selectedRange.length == 0
+    }
 }
 
 @MainActor
 struct FocusedEditTarget {
     let processID: pid_t
     let element: AXUIElement
+    private let terminalWindow: AXUIElement?
+    var isTerminal: Bool { terminalWindow != nil }
     private(set) var signature: FocusSignature
     private(set) var draft: InlineDraft?
     private(set) var interrupted = false
 
     enum Revision { case inserted, unsupported, changed }
 
+    mutating func interruptTerminal() {
+        if isTerminal { interrupted = true }
+    }
+
+    nonisolated static func terminalLine(_ text: String) -> String {
+        // Newlines could execute a command in a shell without bracketed paste.
+        text.components(separatedBy: CharacterSet.controlCharacters.union(.newlines))
+            .filter { !$0.isEmpty }.joined(separator: " ")
+    }
+
     mutating func revise(_ text: String) -> Revision {
         guard !interrupted, isStillFocused() else { interrupted = true; return .changed }
+        if isTerminal { return .unsupported }
         var editable = DarwinBoolean(false)
         for name in [kAXSelectedTextAttribute, kAXSelectedTextRangeAttribute] {
             guard AXUIElementIsAttributeSettable(element, name as CFString, &editable) == .success,
@@ -260,24 +286,39 @@ struct FocusedEditTarget {
         return .inserted
     }
 
-    static func capture(processID: pid_t) -> FocusedEditTarget? {
+    static func capture(processID: pid_t, live: Bool) -> FocusedEditTarget? {
         guard AXIsProcessTrusted() else { return nil }
         let app = AXUIElementCreateApplication(processID)
-        guard let element = focusedElement(in: app), let signature = signature(of: element), signature.isEditable else { return nil }
-        return FocusedEditTarget(processID: processID, element: element, signature: signature)
+        let bundleID = NSRunningApplication(processIdentifier: processID)?.bundleIdentifier
+        guard let element = focusedElement(in: app) else { return nil }
+        let terminal = live && bundleID == "com.apple.Terminal" &&
+            stringAttribute(element, kAXRoleAttribute as CFString) == "AXTextArea"
+        guard let signature = signature(of: element, terminal: terminal), signature.isEditable else { return nil }
+        var window: AXUIElement?
+        if terminal {
+            guard signature.permitsTerminalPaste(bundleID: bundleID, secureInput: IsSecureEventInputEnabled()),
+                  let focused = focusedWindow(in: app) else { return nil }
+            window = focused
+        }
+        return FocusedEditTarget(processID: processID, element: element, terminalWindow: window, signature: signature)
     }
 
     func isStillFocused() -> Bool {
-        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == processID else { return false }
+        guard !interrupted, let front = NSWorkspace.shared.frontmostApplication,
+              front.processIdentifier == processID else { return false }
         let app = AXUIElementCreateApplication(processID)
+        if let terminalWindow {
+            guard signature.permitsTerminalPaste(bundleID: front.bundleIdentifier, secureInput: IsSecureEventInputEnabled()),
+                  let currentWindow = Self.focusedWindow(in: app), CFEqual(terminalWindow, currentWindow) else { return false }
+        }
         guard let current = Self.focusedElement(in: app), CFEqual(current, element),
-              let currentSignature = Self.signature(of: current) else { return false }
-        return currentSignature == signature
+              let currentSignature = Self.signature(of: current, terminal: isTerminal) else { return false }
+        return signature.accepts(currentSignature, terminal: isTerminal)
     }
 
     func insertWithAccessibility(_ text: String) -> Bool {
         var settable = DarwinBoolean(false)
-        guard isStillFocused(), AXUIElementIsAttributeSettable(element, kAXSelectedTextAttribute as CFString, &settable) == .success, settable.boolValue else { return false }
+        guard !isTerminal, isStillFocused(), AXUIElementIsAttributeSettable(element, kAXSelectedTextAttribute as CFString, &settable) == .success, settable.boolValue else { return false }
         return AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString, text as CFTypeRef) == .success
     }
 
@@ -288,16 +329,27 @@ struct FocusedEditTarget {
         return (value as! AXUIElement)
     }
 
-    private static func signature(of element: AXUIElement) -> FocusSignature? {
+    static func focusedWindow(in app: AXUIElement) -> AXUIElement? {
+        guard let window = copyAttribute(app, kAXFocusedWindowAttribute as CFString),
+              CFGetTypeID(window) == AXUIElementGetTypeID() else { return nil }
+        return (window as! AXUIElement)
+    }
+
+    private static func signature(of element: AXUIElement, terminal: Bool) -> FocusSignature? {
         guard let role = stringAttribute(element, kAXRoleAttribute as CFString) else { return nil }
         let subrole = stringAttribute(element, kAXSubroleAttribute as CFString) ?? ""
         guard role != "AXSecureTextField", subrole != "AXSecureTextField",
-              let value = stringAttribute(element, kAXValueAttribute as CFString),
               let rawRange = copyAttribute(element, kAXSelectedTextRangeAttribute as CFString) else { return nil }
         guard CFGetTypeID(rawRange) == AXValueGetTypeID() else { return nil }
         let rangeValue = rawRange as! AXValue
         var cfRange = CFRange()
-        guard AXValueGetValue(rangeValue, .cfRange, &cfRange), cfRange.location >= 0, cfRange.length >= 0,
+        guard AXValueGetValue(rangeValue, .cfRange, &cfRange), cfRange.location >= 0, cfRange.length >= 0 else { return nil }
+        if terminal {
+            // Do not read the terminal scrollback. Its contents are not an editable document.
+            return FocusSignature(role: role, subrole: subrole, valueDigest: Data(),
+                                  selectedRange: NSRange(location: cfRange.location, length: cfRange.length))
+        }
+        guard let value = stringAttribute(element, kAXValueAttribute as CFString),
               cfRange.location <= value.utf16.count, cfRange.length <= value.utf16.count - cfRange.location else { return nil }
         let digest = Data(SHA256.hash(data: Data(value.utf8)))
         return FocusSignature(role: role, subrole: subrole, valueDigest: digest,
@@ -923,6 +975,8 @@ final class FisprApp: NSObject, NSApplicationDelegate {
         live.load(preferences.speechModel)
         refreshStatus()
         installMonitors()
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(frontAppChanged),
+            name: NSWorkspace.didActivateApplicationNotification, object: nil)
         for notification in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
             NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(workspaceChanged(_:)), name: notification, object: nil)
         }
@@ -1002,16 +1056,24 @@ final class FisprApp: NSObject, NSApplicationDelegate {
     }
 
     private func installMonitors() {
-        if let global = NSEvent.addGlobalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged], handler: { [weak self] event in
+        let events: NSEvent.EventTypeMask = [.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown]
+        if let global = NSEvent.addGlobalMonitorForEvents(matching: events, handler: { [weak self] event in
             Task { @MainActor in self?.handleHotkey(event) }
         }) { monitors.append(global) }
-        if let local = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged], handler: { [weak self] event in
+        if let local = NSEvent.addLocalMonitorForEvents(matching: events, handler: { [weak self] event in
             Task { @MainActor in self?.handleHotkey(event) }
             return event
         }) { monitors.append(local) }
     }
 
+    @objc private func frontAppChanged() { focusedTarget?.interruptTerminal() }
+
     private func handleHotkey(_ event: NSEvent) {
+        if [.leftMouseDown, .rightMouseDown, .otherMouseDown].contains(event.type) {
+            focusedTarget?.interruptTerminal()
+            return
+        }
+        if event.type == .keyDown && !event.isARepeat { focusedTarget?.interruptTerminal() }
         if event.type == .keyDown, event.keyCode == 53, activeSessionID != nil {
             if captureSpeechModel.live { _ = focusedTarget?.revise("") }
             invalidateSession()
@@ -1083,9 +1145,12 @@ final class FisprApp: NSObject, NSApplicationDelegate {
 
     private func startHolding() {
         guard !held else { return }
+        preview.hide()
+        preview.placement = DictationPlacement.capture(NSWorkspace.shared.frontmostApplication?.processIdentifier)
         if preferences.speechModel.live {
             guard live.ready else {
                 statusItem.button?.toolTip = "Loading speech. If this persists, reload the model."
+                preview.notice("Local Dictation is loading. Try again when LD appears.")
                 return
             }
             guard activeSessionID == nil else { return }
@@ -1139,13 +1204,13 @@ final class FisprApp: NSObject, NSApplicationDelegate {
                 }
                 do {
                     if let processID = NSWorkspace.shared.frontmostApplication?.processIdentifier {
-                        self.focusedTarget = FocusedEditTarget.capture(processID: processID)
+                        self.focusedTarget = FocusedEditTarget.capture(processID: processID, live: model.live)
                     } else { self.focusedTarget = nil }
                     let audio = model.live ? self.live.begin(sessionID) : nil
                     let level = MicrophoneLevel()
                     let handsFree = self.gesture.latched
                     try self.capture.start(model: model, sessionID: sessionID, live: audio, level: level, handsFree: handsFree)
-                    self.indicator.show(level: level, handsFree: handsFree)
+                    self.indicator.show(level: level, handsFree: handsFree, placement: self.preview.placement)
                     self.refreshStatus()
                     self.captureActive = true
                     self.statusItem.button?.title = "●"
@@ -1156,6 +1221,7 @@ final class FisprApp: NSObject, NSApplicationDelegate {
                     self.invalidateSession(matching: sessionID)
                     self.settingsWindow?.showStatus(error.localizedDescription)
                     self.statusItem.button?.toolTip = error.localizedDescription
+                    self.preview.notice(error.localizedDescription)
                 }
             }
         }
@@ -1307,6 +1373,8 @@ final class FisprApp: NSObject, NSApplicationDelegate {
         window.onInsert = { [weak window] _ in window?.showNotice("Select and copy the text to your intended field.") }
         resultWindow = window
         window.showWindow(nil)
+        window.window?.level = .floating
+        window.window?.orderFrontRegardless()
     }
 
     private func receivedLive(_ id: UInt64, text: String, final: Bool, heard: Bool) {
@@ -1332,7 +1400,11 @@ final class FisprApp: NSObject, NSApplicationDelegate {
         let target = focusedTarget
         focusedTarget = nil
         latestPartial = ""
-        guard heard, !text.isEmpty else { return }
+        guard heard else {
+            preview.notice("Local Dictation heard no speech. Check the microphone input in Sound settings.")
+            return
+        }
+        guard !text.isEmpty else { return }
         if preferences.keepHistory { saveHistory(text) }
         switch state {
         case .inserted: break
@@ -1424,8 +1496,9 @@ final class FisprApp: NSObject, NSApplicationDelegate {
     }
 
     private func paste(_ text: String, into target: FocusedEditTarget, completion: @escaping (String?) -> Void) {
+        let pasteText = target.isTerminal ? FocusedEditTarget.terminalLine(text) : text
         let pasteboard = NSPasteboard.general
-        guard target.isStillFocused(), let snapshot = PasteboardSnapshot.capture(pasteboard) else {
+        guard !pasteText.isEmpty, target.isStillFocused(), let snapshot = PasteboardSnapshot.capture(pasteboard) else {
             completion("The original text field changed or the clipboard could not be preserved. Text was not inserted.")
             return
         }
@@ -1434,7 +1507,7 @@ final class FisprApp: NSObject, NSApplicationDelegate {
             return
         }
         pasteboard.clearContents()
-        guard pasteboard.setString(text, forType: .string) else {
+        guard pasteboard.setString(pasteText, forType: .string) else {
             _ = snapshot.restore(pasteboard)
             completion("The clipboard could not be prepared. Text was not inserted.")
             return
@@ -1455,8 +1528,8 @@ final class FisprApp: NSObject, NSApplicationDelegate {
         }
         down.flags = .maskCommand
         up.flags = .maskCommand
-        down.post(tap: .cghidEventTap)
-        up.post(tap: .cghidEventTap)
+        down.postToPid(target.processID)
+        up.postToPid(target.processID)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
             guard pasteboard.changeCount == insertedClipboardChange else { return }
             _ = snapshot.restore(pasteboard)
