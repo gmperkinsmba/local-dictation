@@ -35,6 +35,8 @@ enum TestMain {
         }
         check("placeholder after an empty prompt is not user input",
               prompt.beforeCursor("› Ask a question\n", continuing: false) == "")
+        check("a cursor wrapped to an empty row adds no phantom space",
+              prompt.beforeCursor("› Meet on Tuesday \n                 \n", continuing: true) == "Meet on Tuesday")
         check("do not type into an unrelated terminal row",
               prompt.beforeCursor("  Other text\n", continuing: false) == nil)
         let row = CodexPrompt(clients: line.replacingOccurrences(of: "/2/9/", with: "/5/9/"))!
@@ -245,7 +247,21 @@ enum TestMain {
         check("cleanup catalog has three choices", CleanupModel.allCases.count == 3)
         check("Apple Speech needs no downloaded model", SpeechModel.apple.repo == nil)
         check("cleanup off needs no downloaded model", CleanupModel.off.repo == nil)
-        check("default speech is on-device Apple Speech", DictationPreferences().speechModel == .apple)
+        check("no MLX worker before first-run confirmation", DictationPreferences().speechModel == .apple)
+        let firstRun = MainWindow(preferences: DictationPreferences(), binding: HotkeyState(), onboarding: true)
+        let choices = firstRun.savedValues()
+        #if arch(arm64)
+        check("first launch offers the full live model with Globe",
+              choices.0.speechModel == .full && choices.1.label == "Globe / Fn")
+        #else
+        check("Intel Macs retain Apple Speech", choices.0.speechModel == .apple)
+        #endif
+        check("first launch leaves history and separate cleanup off",
+              !choices.0.keepHistory && choices.0.cleanupModel == .off)
+        let existing = DictationPreferences(speechModel: .whisperBase, cleanupModel: .qwenSmall, keepHistory: true)
+        let saved = MainWindow(preferences: existing, binding: HotkeyState(), onboarding: false).savedValues()
+        check("opening settings preserves existing choices",
+              saved.0 == existing && saved.1.label == "Control + Shift + Space")
         check("default cleanup is off", DictationPreferences().cleanupModel == .off)
         var sessions = SessionGate()
         let firstSession = sessions.begin()

@@ -43,7 +43,7 @@ class RunnerTests(unittest.TestCase):
         self.assertNotIn("*.py", RUNNER.SAFE_MODEL_PATTERNS)
 
     def test_integrity_verifier_detects_tampering_and_inventory_changes(self):
-        from ModelIntegrity import MAX_MODEL_TREE_ENTRIES, ModelIntegrityError, verify_model
+        from ModelIntegrity import MAX_MODEL_TREE_ENTRIES, MAX_TREE_CACHE_SIZE, ModelIntegrityError, verify_model
         with tempfile.TemporaryDirectory() as temporary:
             base = pathlib.Path(temporary)
             root = base / "models"
@@ -67,6 +67,25 @@ class RunnerTests(unittest.TestCase):
 
             write_manifest()
             self.assertTrue(verify())
+            trees = model / ".cache" / "huggingface" / "trees"
+            trees.mkdir(parents=True)
+            listing = trees / (entry["revision"] + ".json")
+            listing.write_text("[]")
+            self.assertTrue(verify())
+            extra = trees / ("2" * 40 + ".json")
+            extra.write_text("[]")
+            with self.assertRaisesRegex(ModelIntegrityError, "unpinned"):
+                verify()
+            extra.unlink()
+            with listing.open("wb") as handle:
+                handle.truncate(MAX_TREE_CACHE_SIZE + 1)
+            with self.assertRaisesRegex(ModelIntegrityError, "tree cache"):
+                verify()
+            listing.unlink()
+            listing.symlink_to(weight)
+            with self.assertRaisesRegex(ModelIntegrityError, "tree cache"):
+                verify()
+            listing.unlink()
             weight.write_bytes(b"tampered-model")
             with self.assertRaises(ModelIntegrityError):
                 verify()

@@ -85,7 +85,9 @@ struct CodexPrompt {
             guard line.hasPrefix("  ") || line.hasPrefix("› ") else { return nil }
             let body = line.dropFirst(2).drop(while: { $0 == " " })
             guard let last = body.lastIndex(where: { $0 != " " }) else { return nil }
-            result = String(body[...last]) + " " + result
+            // When the last word fills the row, Codex moves its cursor to
+            // column two on a blank line. That soft wrap adds no input.
+            result = String(body[...last]) + (result.isEmpty ? "" : " " + result)
             if line.hasPrefix("› ") { return result }
         }
         return continuing ? result : nil

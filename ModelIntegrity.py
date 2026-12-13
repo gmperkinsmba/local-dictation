@@ -11,6 +11,7 @@ import stat
 CHUNK_SIZE = 1024 * 1024
 MAX_MODEL_FILE_SIZE = 2_600_000_000
 MAX_MODEL_TREE_ENTRIES = 256
+MAX_TREE_CACHE_SIZE = 1024 * 1024
 MANIFEST_PATH = pathlib.Path(__file__).resolve().with_name("model-integrity-manifest.json")
 
 
@@ -146,6 +147,14 @@ def verify_model(model_id, repo, revision, root, safe_patterns, manifest_path=No
                 raise ModelIntegrityError("The model directory contains too many entries to verify safely.")
             candidate = current_path / name
             relative = candidate.relative_to(model_real).as_posix()
+            # snapshot_download writes a local directory listing alongside the
+            # download locks. It is not a model input. Keep all other JSON
+            # files subject to the pinned inventory, including hidden files.
+            if relative == f".cache/huggingface/trees/{revision}.json":
+                metadata = candidate.lstat()
+                if not stat.S_ISREG(metadata.st_mode) or metadata.st_size > MAX_TREE_CACHE_SIZE:
+                    raise ModelIntegrityError("The Hub tree cache has an unexpected type or size.")
+                continue
             if any(fnmatch.fnmatchcase(relative, pattern) for pattern in safe_patterns):
                 if relative not in expected_paths:
                     raise ModelIntegrityError("The model directory contains an unpinned allowed file.")

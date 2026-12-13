@@ -878,6 +878,12 @@ final class MainWindow: NSWindowController {
     private let onboarding: Bool
 
     init(preferences: DictationPreferences, binding: HotkeyState, onboarding: Bool) {
+        // Preselect the live setup only in the first-run form. Do not start a
+        // worker or download a model until the user confirms the selection.
+        #if arch(arm64)
+        let preferences = onboarding ? DictationPreferences(speechModel: .full) : preferences
+        let binding = onboarding ? HotkeyState.globe : binding
+        #endif
         self.preferences = preferences
         self.binding = binding
         self.onboarding = onboarding
