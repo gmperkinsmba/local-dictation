@@ -884,19 +884,35 @@ final class MainWindow: NSWindowController {
     }
 }
 
+// This menu-bar app has no Edit menu to dispatch key equivalents.
+@MainActor
+private final class ReviewWindow: NSWindow {
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard event.type == .keyDown,
+              event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command,
+              let editor = firstResponder as? NSTextView else {
+            return super.performKeyEquivalent(with: event)
+        }
+        switch event.charactersIgnoringModifiers?.lowercased() {
+        case "a": editor.selectAll(nil)
+        case "c": editor.copy(nil)
+        case "v" where editor.isEditable: editor.paste(nil)
+        case "x" where editor.isEditable: editor.cut(nil)
+        default: return super.performKeyEquivalent(with: event)
+        }
+        return true
+    }
+}
+
 @MainActor
 final class ResultWindow: NSWindowController {
-    var onInsert: ((String) -> Void)?
+    private let onInsert: ((String) -> Void)?
     private let raw = NSTextView(frame: NSRect(x: 0, y: 0, width: 288, height: 288))
     private let cleaned = NSTextView(frame: NSRect(x: 0, y: 0, width: 288, height: 288))
     private let status = NSTextField(wrappingLabelWithString: "Review the words before inserting them.")
     private let insertClean = NSButton(title: "Insert cleaned text", target: nil, action: nil)
-    private var rawText = ""
-    private var cleanText: String?
-
-    init(rawText: String, cleanedText: String?, warning: String? = nil) {
-        self.rawText = rawText
-        self.cleanText = cleanedText
+    init(rawText: String, cleanedText: String?, warning: String? = nil, onInsert: ((String) -> Void)? = nil) {
+        self.onInsert = onInsert
         let root = NSView(frame: NSRect(x: 0, y: 0, width: 640, height: 490))
         root.wantsLayer = true
         root.layer?.backgroundColor = NSColor(calibratedWhite: 0.08, alpha: 1).cgColor
@@ -919,19 +935,20 @@ final class ResultWindow: NSWindowController {
         status.textColor = warning == nil ? .secondaryLabelColor : .systemOrange
         status.frame = NSRect(x: 26, y: 68, width: 590, height: 38)
         root.addSubview(status)
-        let insertRaw = NSButton(title: "Insert speech result", target: nil, action: nil)
+        let insertRaw = NSButton(title: onInsert == nil ? "Copy speech result" : "Insert speech result", target: nil, action: nil)
         insertRaw.frame = NSRect(x: 24, y: 20, width: 278, height: 36)
         root.addSubview(insertRaw)
         insertClean.frame = NSRect(x: 326, y: 20, width: 288, height: 36)
-        insertClean.isEnabled = cleanedText != nil
+        insertClean.isEnabled = cleanedText != nil && onInsert != nil
         root.addSubview(insertClean)
-        let window = NSWindow(contentRect: root.bounds, styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
+        let window = ReviewWindow(contentRect: root.bounds, styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
         window.title = "Local Dictation"
         window.appearance = NSAppearance(named: .darkAqua)
         window.contentView = root
+        window.initialFirstResponder = raw
         window.center()
         super.init(window: window)
-        insertRaw.target = self; insertRaw.action = #selector(insertOriginal)
+        insertRaw.target = self; insertRaw.action = #selector(useOriginal)
         insertClean.target = self; insertClean.action = #selector(insertFormatted)
     }
 
@@ -942,13 +959,24 @@ final class ResultWindow: NSWindowController {
         scroll.hasVerticalScroller = true
         scroll.borderType = .bezelBorder
         scroll.documentView = text
+        text.isRichText = false
+        text.allowsUndo = true
         text.backgroundColor = NSColor(calibratedWhite: 0.13, alpha: 1)
         text.textColor = .white
         view.addSubview(scroll)
     }
 
-    @objc private func insertOriginal() { onInsert?(raw.string) }
-    @objc private func insertFormatted() { if cleanText != nil { onInsert?(cleaned.string) } }
+    func copySpeechResult(to board: NSPasteboard) -> Bool {
+        guard !raw.string.isEmpty else { return false }
+        board.clearContents()
+        return board.setString(raw.string, forType: .string)
+    }
+
+    @objc private func useOriginal() {
+        if let onInsert { onInsert(raw.string); return }
+        showNotice(copySpeechResult(to: .general) ? "Speech result copied. Paste it with ⌘V." : "Could not copy the speech result.")
+    }
+    @objc private func insertFormatted() { onInsert?(cleaned.string) }
     func showNotice(_ text: String) { status.stringValue = text }
 }
 
@@ -1414,7 +1442,6 @@ final class FisprApp: NSObject, NSApplicationDelegate {
     private func recover(_ text: String, warning: String) {
         guard !text.isEmpty else { return }
         let window = ResultWindow(rawText: text, cleanedText: nil, warning: warning)
-        window.onInsert = { [weak window] _ in window?.showNotice("Select and copy the text to your intended field.") }
         resultWindow = window
         window.showWindow(nil)
         window.window?.level = .floating
@@ -1509,8 +1536,9 @@ final class FisprApp: NSObject, NSApplicationDelegate {
         guard isCurrentSession(sessionID) else { return }
         sessions.invalidate()
         activeSessionID = nil
-        let window = ResultWindow(rawText: raw, cleanedText: cleaned, warning: warning)
-        window.onInsert = { [weak self] text in self?.insert(text) }
+        let window = ResultWindow(rawText: raw, cleanedText: cleaned, warning: warning) { [weak self] text in
+            self?.insert(text)
+        }
         resultWindow = window
         window.showWindow(nil)
         if preferences.keepHistory { saveHistory(raw) }

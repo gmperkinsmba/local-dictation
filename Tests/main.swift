@@ -2,14 +2,51 @@ import AppKit
 import AVFoundation
 import Foundation
 
+// Exercise the real review window without changing the user's clipboard.
+@MainActor
+private final class TestEditor: NSTextView {
+    var copied = ""
+    override func copy(_ sender: Any?) {
+        copied = (string as NSString).substring(with: selectedRange())
+    }
+    override func paste(_ sender: Any?) { insertText(copied, replacementRange: selectedRange()) }
+}
+
 @main
 enum TestMain {
-    static func main() {
+    @MainActor static func main() {
         var failures = 0
         func check(_ name: String, _ condition: Bool) {
             if condition { print("ok  \(name)") }
             else { failures += 1; print("FAIL  \(name)") }
         }
+        _ = NSApplication.shared
+        let review = ResultWindow(rawText: "Blue apples", cleanedText: nil)
+        let window = review.window!
+        let board = NSPasteboard.withUniqueName()
+        let speech = window.initialFirstResponder as? NSTextView
+        speech?.string = "Green apples"
+        speech?.setSelectedRange(NSRange(location: 6, length: 6))
+        check("Copy speech result includes edits and ignores the selection",
+              review.copySpeechResult(to: board) && board.string(forType: .string) == "Green apples")
+        speech?.string = ""
+        check("an empty result leaves the clipboard intact",
+              !review.copySpeechResult(to: board) && board.string(forType: .string) == "Green apples")
+        board.releaseGlobally()
+        let editor = TestEditor(frame: NSRect(x: 0, y: 0, width: 220, height: 80))
+        editor.string = "Blue apples"
+        window.contentView!.addSubview(editor)
+        window.makeFirstResponder(editor)
+        func press(_ key: String, _ code: UInt16, flags: NSEvent.ModifierFlags = .command) -> Bool {
+            window.performKeyEquivalent(with: NSEvent.keyEvent(with: .keyDown, location: .zero,
+                modifierFlags: flags, timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: code)!)
+        }
+        editor.setSelectedRange(NSRange(location: 5, length: 6))
+        check("Review copies only selected text", press("c", 8) && editor.copied == "apples")
+        check("Review selects all in the focused editor", press("a", 0) && editor.selectedRange().length == 11)
+        check("Review pastes over the selection", press("v", 9) && editor.string == "apples")
+        check("Review leaves Control-C alone", !press("c", 8, flags: .control))
         check("speech model catalog has six choices", SpeechModel.allCases.count == 6)
         check("cleanup catalog has three choices", CleanupModel.allCases.count == 3)
         check("Apple Speech needs no downloaded model", SpeechModel.apple.repo == nil)
