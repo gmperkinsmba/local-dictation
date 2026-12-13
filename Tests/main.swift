@@ -64,6 +64,9 @@ enum TestMain {
         let wrong = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.control, .option], timestamp: 0, windowNumber: 0, context: nil, characters: " ", charactersIgnoringModifiers: " ", isARepeat: false, keyCode: 49)!
         check("shortcut matches exact modifiers", HotkeyState().matches(correct))
         check("shortcut rejects different modifiers", !HotkeyState().matches(wrong))
+        let space = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.function], timestamp: 0, windowNumber: 0, context: nil, characters: " ", charactersIgnoringModifiers: " ", isARepeat: false, keyCode: 49)!
+        check("a space during dictation is text", FocusedEditTarget.isTyping(space))
+        check("a shortcut is not printable text", !FocusedEditTarget.isTyping(correct))
         check("numeric tokens are protected", FactsPreserver.protectedTokens("Pay $125 on 2026-10-31") == FactsPreserver.protectedTokens("Pay $125 on 2026-10-31."))
         check("name and amount changes are detected", FactsPreserver.protectedTokens("Tell Grant it is $125") != FactsPreserver.protectedTokens("Tell Grant it is $150"))
         check("filler removal does not block punctuation cleanup", FactsPreserver.protectedTokens("uh, we met Grant at 10:30") == FactsPreserver.protectedTokens("We met Grant at 10:30."))
@@ -97,6 +100,7 @@ enum TestMain {
               DictationPlacement.appKitFrame(topWindow, primaryTop: 982) == CGRect(x: -710, y: 1282, width: 1020, height: 800))
         var fn = GlobeGesture()
         check("Fn press prepares a hold", fn.transition(down: true, time: 1) == .prepareHold)
+        check("typing does not cancel a recording in progress", fn.interrupt(recording: true) == .none)
         check("duplicate key-down cannot latch", fn.transition(down: true, time: 1.05) == .none)
         check("holding then releasing stops", fn.transition(down: false, time: 1.8) == .finish && !fn.latched)
         _ = fn.transition(down: true, time: 1.9)
@@ -107,7 +111,7 @@ enum TestMain {
         check("next tap stops once", fn.transition(down: true, time: 97) == .finish && !fn.latched &&
               fn.transition(down: false, time: 97.1) == .none)
         check("another hold works immediately", fn.transition(down: true, time: 97.2) == .prepareHold)
-        check("Fn combination cancels a hold", fn.interrupt() == .cancel && fn.transition(down: false, time: 97.35) == .none)
+        check("Fn combination before recording cancels a pending shortcut", fn.interrupt() == .cancel && fn.transition(down: false, time: 97.35) == .none)
         _ = fn.transition(down: true, time: 98)
         _ = fn.transition(down: false, time: 98.1)
         check("two separated taps do not latch", fn.transition(down: true, time: 98.9) == .prepareHold)
@@ -144,6 +148,20 @@ enum TestMain {
         check("replace just the changed suffix", replaced.range == NSRange(location: 6, length: 4) && draft.value == "🌿 Go tomorrow. right")
         _ = draft.revise("")
         check("cancel restores text around the original cursor", draft.value == "🌿right" && draft.caret.location == 2)
+        var mixed = InlineDraft(value: "Left  Right", selection: NSRange(location: 5, length: 0))!
+        _ = mixed.revise("Blue")
+        check("a typed space is outside the dictated range",
+              mixed.acceptTyping(value: "Left Blue  Right", selection: NSRange(location: 10, length: 0)))
+        check("preserve typed notes after the draft",
+              mixed.acceptTyping(value: "Left Blue 🌿 Right", selection: NSRange(location: 12, length: 0)))
+        let edit = mixed.revise("Blue apples")
+        check("more speech leaves the manual input untouched", edit.range == NSRange(location: 9, length: 0) &&
+              mixed.value == "Left Blue apples 🌿 Right" && mixed.caret.location == 19)
+        check("an edit elsewhere cannot be mistaken for typing",
+              !mixed.acceptTyping(value: "Lost Blue apples 🌿! Right", selection: NSRange(location: 20, length: 0)))
+        check("moving only the caret is not typing", !mixed.acceptTyping(value: mixed.value, selection: NSRange(location: 20, length: 0)))
+        _ = mixed.revise("")
+        check("Escape preserves manual typing", mixed.value == "Left  🌿 Right")
         let inbox = PCMInbox()
         Data([1,2,3,4]).withUnsafeBytes { inbox.append($0.baseAddress!, count: 4) }
         check("incomplete frames wait for more audio", inbox.take(minimum: 5) == nil)

@@ -238,11 +238,57 @@ struct FocusedEditTarget {
     private(set) var signature: FocusSignature
     private(set) var draft: InlineDraft?
     private(set) var interrupted = false
+    private var typing = false
 
     enum Revision { case inserted, unsupported, changed }
 
     mutating func interruptTerminal() {
         if isTerminal { interrupted = true }
+    }
+
+    static func isTyping(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown, event.modifierFlags.intersection([.command, .control]).isEmpty,
+              let characters = event.characters, !characters.isEmpty else { return false }
+        return characters.unicodeScalars.allSatisfy {
+            !CharacterSet.controlCharacters.contains($0) && !(0xF700...0xF8FF).contains($0.value)
+        }
+    }
+
+    mutating func noteKey(_ event: NSEvent) {
+        if Self.isTyping(event) {
+            typing = true
+        } else {
+            typing = false
+            interruptTerminal()
+        }
+    }
+
+    private mutating func acceptTypedInsertion() -> Bool {
+        guard typing, !isTerminal, !interrupted, var current = draft,
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == processID,
+              let focused = Self.focusedElement(in: AXUIElementCreateApplication(processID)),
+              CFEqual(focused, element), let actual = Self.signature(of: element, terminal: false),
+              actual.role == signature.role, actual.subrole == signature.subrole,
+              let value = Self.stringAttribute(element, kAXValueAttribute as CFString),
+              actual.valueDigest == Data(SHA256.hash(data: Data(value.utf8))),
+              current.acceptTyping(value: value, selection: actual.selectedRange) else { return false }
+        // Text entered before the first partial belongs to the original field.
+        draft = current.rendered.isEmpty ? InlineDraft(value: value, selection: actual.selectedRange) : current
+        signature = actual
+        typing = false
+        return isStillFocused()
+    }
+
+    private mutating func select(_ selection: NSRange) -> Bool {
+        if selection == signature.selectedRange { return true }
+        var range = CFRange(location: selection.location, length: selection.length)
+        guard let axRange = AXValueCreate(.cfRange, &range),
+              AXUIElementSetAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, axRange) == .success else {
+            return false
+        }
+        signature = FocusSignature(role: signature.role, subrole: signature.subrole,
+                                   valueDigest: signature.valueDigest, selectedRange: selection)
+        return true
     }
 
     nonisolated static func terminalLine(_ text: String) -> String {
@@ -252,12 +298,12 @@ struct FocusedEditTarget {
     }
 
     mutating func revise(_ text: String) -> Revision {
-        guard !interrupted, isStillFocused() else { interrupted = true; return .changed }
+        guard !interrupted, isStillFocused() || acceptTypedInsertion() else { interrupted = true; return .changed }
         if isTerminal { return .unsupported }
         var editable = DarwinBoolean(false)
         for name in [kAXSelectedTextAttribute, kAXSelectedTextRangeAttribute] {
             guard AXUIElementIsAttributeSettable(element, name as CFString, &editable) == .success,
-                  editable.boolValue else { return draft == nil ? .unsupported : .changed }
+                  editable.boolValue else { return draft?.rendered.isEmpty != false ? .unsupported : .changed }
         }
         if draft == nil, let value = Self.stringAttribute(element, kAXValueAttribute as CFString) {
             draft = InlineDraft(value: value, selection: signature.selectedRange)
@@ -265,24 +311,17 @@ struct FocusedEditTarget {
         guard var next = draft else { return .unsupported }
         let edit = next.revise(text)
         guard edit.range.length > 0 || !edit.replacement.isEmpty else { return .inserted }
-        guard isStillFocused() else { interrupted = true; return .changed }
-        if edit.range != signature.selectedRange {
-            var range = CFRange(location: edit.range.location, length: edit.range.length)
-            guard let axRange = AXValueCreate(.cfRange, &range),
-                  AXUIElementSetAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, axRange) == .success else {
-                interrupted = true
-                return .changed
-            }
-            signature = FocusSignature(role: signature.role, subrole: signature.subrole,
-                                       valueDigest: signature.valueDigest, selectedRange: edit.range)
-        }
+        guard isStillFocused(), select(edit.range) else { interrupted = true; return .changed }
         // Revalidate the digest and range immediately before each selected-text edit.
         guard insertWithAccessibility(edit.replacement) else { interrupted = true; return .changed }
         draft = next
         signature = FocusSignature(role: signature.role, subrole: signature.subrole,
                                    valueDigest: Data(SHA256.hash(data: Data(next.value.utf8))),
-                                   selectedRange: next.caret)
+                                   selectedRange: next.editEnd)
         guard isStillFocused() else { interrupted = true; return .changed }
+        if !next.typed.isEmpty {
+            guard select(next.caret), isStillFocused() else { interrupted = true; return .changed }
+        }
         return .inserted
     }
 
@@ -300,7 +339,12 @@ struct FocusedEditTarget {
                   let focused = focusedWindow(in: app) else { return nil }
             window = focused
         }
-        return FocusedEditTarget(processID: processID, element: element, terminalWindow: window, signature: signature)
+        var target = FocusedEditTarget(processID: processID, element: element, terminalWindow: window, signature: signature)
+        if live, !terminal, let value = stringAttribute(element, kAXValueAttribute as CFString),
+           signature.valueDigest == Data(SHA256.hash(data: Data(value.utf8))) {
+            target.draft = InlineDraft(value: value, selection: signature.selectedRange)
+        }
+        return target
     }
 
     func isStillFocused() -> Bool {
@@ -1073,23 +1117,23 @@ final class FisprApp: NSObject, NSApplicationDelegate {
             focusedTarget?.interruptTerminal()
             return
         }
-        if event.type == .keyDown && !event.isARepeat { focusedTarget?.interruptTerminal() }
         if event.type == .keyDown, event.keyCode == 53, activeSessionID != nil {
             if captureSpeechModel.live { _ = focusedTarget?.revise("") }
             invalidateSession()
             return
         }
+        if event.type == .keyDown { focusedTarget?.noteKey(event) }
         if binding.keyCode == 63 {
             if event.keyCode == 63 && event.type == .flagsChanged && !globeBusy {
                 let down = event.modifierFlags.contains(.function)
                 let modifiers = event.modifierFlags.intersection([.command, .option, .shift, .control])
-                if down && !modifiers.isEmpty { handleGlobe(gesture.interrupt()); return }
+                if down && !modifiers.isEmpty && !gesture.latched { handleGlobe(gesture.interrupt(recording: held)); return }
                 handleGlobe(gesture.transition(down: down, time: event.timestamp))
                 return
             }
-            // Typing, Fn shortcuts and other modifiers break a pending double tap.
+            // A key breaks a pending shortcut, but cannot end an active recording.
             if event.type == .keyDown || event.type == .flagsChanged {
-                handleGlobe(gesture.interrupt())
+                handleGlobe(gesture.interrupt(recording: held))
             }
             if event.keyCode != 49 || !globeBusy { return }
         }

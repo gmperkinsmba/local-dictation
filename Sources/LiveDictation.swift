@@ -185,6 +185,7 @@ final class LiveWorker {
 struct InlineDraft {
     let prefix: String
     let suffix: String
+    private(set) var typed = ""
     private(set) var rendered = ""
 
     init?(value: String, selection: NSRange) {
@@ -193,11 +194,22 @@ struct InlineDraft {
         suffix = String(value[range.upperBound...])
     }
 
-    var value: String { prefix + rendered + suffix }
-    var caret: NSRange { NSRange(location: prefix.utf16.count + rendered.utf16.count, length: 0) }
+    var value: String { prefix + rendered + typed + suffix }
+    var editEnd: NSRange { NSRange(location: prefix.utf16.count + rendered.utf16.count, length: 0) }
+    var caret: NSRange { NSRange(location: editEnd.location + typed.utf16.count, length: 0) }
+
+    // Only accept an insertion at our last caret. Keep typed text outside all speech edits.
+    mutating func acceptTyping(value current: String, selection: NSRange) -> Bool {
+        guard selection.length == 0, selection.location > caret.location,
+              let range = Range(NSRange(location: caret.location, length: selection.location - caret.location), in: current),
+              current[..<range.lowerBound].utf8.elementsEqual((prefix + rendered + typed).utf8),
+              current[range.upperBound...].utf8.elementsEqual(suffix.utf8) else { return false }
+        typed += current[range]
+        return true
+    }
 
     mutating func revise(_ text: String) -> (range: NSRange, replacement: String) {
-        let left = prefix.last, right = suffix.first
+        let left = prefix.last, right = typed.first ?? suffix.first
         let leading = left.map { !$0.isWhitespace && !"([{/“‘".contains($0) } ?? false
         let trailing = right.map { $0.isLetter || $0.isNumber } ?? false
         let new = text.isEmpty ? "" : (leading ? " " : "") + text + (trailing ? " " : "")

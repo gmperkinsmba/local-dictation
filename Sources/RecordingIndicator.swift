@@ -75,8 +75,8 @@ struct GlobeGesture {
         return .finish
     }
 
-    mutating func interrupt() -> Action {
-        guard !latched else { return .none }
+    mutating func interrupt(recording: Bool = false) -> Action {
+        guard !latched, !recording else { return .none }
         let action: Action = pressed == nil ? .none : .cancel
         self = GlobeGesture()
         return action
