@@ -1,6 +1,6 @@
 # Local Dictation
 
-Local Dictation turns a held shortcut into text you can review and insert into the app you chose. Speech and optional cleanup run locally. You can change the models, edit either result, or leave the text untouched.
+Hold a shortcut and speak. The live models type at your cursor as you talk. With Apple Speech or Whisper, you review the transcript and choose what to insert. Speech and cleanup run on this Mac.
 
 Source: [github.com/gmperkinsmba/local-dictation](https://github.com/gmperkinsmba/local-dictation).
 
@@ -10,9 +10,22 @@ Source: [github.com/gmperkinsmba/local-dictation](https://github.com/gmperkinsmb
 2. Pick a speech model and a cleanup model. Apple Speech and cleanup Off need no model download.
 3. Select **Select, Install, and Use**. Local Dictation downloads only the models you chose.
 4. Allow microphone access. Allow Accessibility access for the global shortcut.
-5. Hold **Control + Shift + Space** to speak. Release the shortcut, review both text versions, then choose one to insert.
+5. Hold **Control + Shift + Space** to speak, or choose **Globe / Fn** in Settings. Release the shortcut to finish. For Apple Speech and Whisper, review the result and choose a version to insert.
 
 Speech and cleanup run on this Mac. Apple Speech is used only when macOS reports on-device recognition support. Local Dictation forces on-device recognition and stops if the Mac cannot provide it. It never sends audio to a network speech service.
+
+## Live dictation
+
+Choose Cohere Transcribe 2 or its smaller Nano version. Both use the built-in clean transcript setting and a few English grammar rules. For example, "we was gonna meet" becomes "We were going to meet." Both skip the separate cleanup model.
+
+- Say "Keep the first sentence. Meet on Tuesday. What I really mean is meet on Wednesday." You get "Keep the first sentence. Meet on Wednesday." The command works within a single hold. Say "literal what I really mean is" to type the phrase itself.
+- Say "delete the last sentence" to remove the last sentence from this hold. Check where the recognizer put the sentence break after a correction.
+- Say "numbered list, number one, call Lee, number two, confirm the date." For bullets, say "bullet points, call Lee, next bullet, confirm the date."
+- Choose **Learn a correction** in the LD menu for a recurring mishearing. Enter the words you saw and their replacement. Leave the replacement blank to remove the entry. These spellings apply on the next hold and stay in the local vocabulary file. They do not retrain the speech model.
+
+The shortcut records only while held, up to 90 seconds. Escape stops a recording and removes the live draft if the field still matches. Set the Mac's Globe key action to Do Nothing if it opens the emoji picker. While Wispr Flow runs, the Globe option temporarily uses Control + Shift + Space. Choose **Use Globe / Fn and quit Wispr Flow** from the LD menu to switch back.
+
+Live updates need a standard editable field with a readable value, a cursor and writable selected text. If text was already selected or the app lacks inline editing, you may see a preview until release. If the original field can't be verified, copy the transcript from Review. Moving the cursor or changing the field stops further edits. Earlier live text may remain in the field.
 
 ## Build and run
 
@@ -47,7 +60,7 @@ Apple Speech works without Python. When you choose an MLX model, the app needs P
 brew install python@3.12
 ```
 
-The app then creates a private Python environment in `~/Library/Application Support/Fispr Wlow/runtime` and installs the hash-checked runtime lock for the model tools you selected. The locks target Apple silicon and Python 3.12. It does not use a Hugging Face login or token. Model files go in `~/Library/Application Support/Fispr Wlow/models`.
+For Whisper and Qwen the app creates a private Python environment in `~/Library/Application Support/Fispr Wlow/runtime` and installs the hash-checked runtime lock for the model tools you selected. The live models use a separate environment under Fispr Wlow/live. The locks target Apple silicon and Python 3.12. It does not use a Hugging Face login or token. Model files go in `~/Library/Application Support/Fispr Wlow/models`.
 
 **Compatibility:** The app keeps bundle identifier `com.gmperkinsmba.fisprwlow` and the existing `~/Library/Application Support/Fispr Wlow` folder. This preserves saved settings, downloaded models, and any transcript history you chose to keep.
 
@@ -58,9 +71,11 @@ Download sizes are measured from pinned model files and exclude Python runtime p
 | Model | Use | Download | Memory estimate |
 | --- | --- | ---: | ---: |
 | Apple Speech | Built into macOS; no model download | none | macOS managed |
+| Cohere Transcribe 2 Nano, 8-bit | Live English, smaller model | 568 MB | varies with audio length |
+| Cohere Transcribe 2, 8-bit | Live English | 2.57 GB | varies with audio length |
 | Whisper Tiny English, 4-bit | Fastest Whisper option | about 51 MB | about 0.5 GB |
 | Whisper Base English, 4-bit | More speech detail | about 81 MB | about 0.8 GB |
-| Whisper Large v3 Turbo | Highest quality among these choices | about 1.6 GB | about 4 GB |
+| Whisper Large v3 Turbo | Largest Whisper option | about 1.6 GB | about 4 GB |
 | Cleanup Off | Keep recognized words as-is | none | none |
 | Qwen3 0.6B, 4-bit | Light punctuation and filler cleanup | about 335 MB | about 1.2 GB |
 | Qwen3 1.7B, 4-bit | Better wording and paragraph breaks | about 968 MB | about 2 GB |
@@ -69,12 +84,12 @@ The Whisper models support English. Each card shows its model-file download and 
 
 ## Privacy and limits
 
-- Audio is held in a temporary WAV file while local Whisper runs. The file is deleted after transcription or cancellation. Apple Speech reads the microphone stream in memory.
-- Transcript history is off by default. Turn it on in Settings to keep the last 100 raw transcripts in this Mac account.
-- Cleanup text is shown next to the recognized text. If cleanup changes a recognized number or capitalized name, only the original is offered.
+- Audio is held in a temporary WAV file while local Whisper runs. The file is deleted after transcription or cancellation. Apple Speech and live speech use memory. One live model stays loaded while selected. The app passes audio to it over a private pipe.
+- Transcript history is off by default. Turn it on in Settings to keep the last 100 transcripts (formatted text for live dictation, raw speech for review mode) in this Mac account.
+- In review mode, cleanup text is shown next to the recognized text. If cleanup changes a recognized number or capitalized name, only the original is offered.
 - Insertion checks that the original app is still running and focused. It pastes text without pressing Return. The prior plain-text clipboard item is restored when macOS permits it.
 - Global shortcut, microphone, and Apple Speech permissions can be changed in System Settings. If a permission is denied, dictation stops.
-- The first version supports English, 90-second captures, and the three shortcut choices listed in Settings.
+- The app supports English, 90-second captures and four shortcut choices.
 - Local model install needs an internet connection. Audio and transcript inference do not.
 
 ## Checks
@@ -85,7 +100,9 @@ Run the local core checks:
 ./test.sh
 ```
 
-The checks use synthetic text and audio only. They do not open the microphone. They cover the model catalog, shortcut matching, session invalidation, focused-field checks, cleanup fact checks, inference output parsing, and safe model download policy.
+The checks include live cursor edits, sentence corrections, lists, vocabulary and model pinning. They use synthetic text and audio only. They do not open the microphone. They cover the model catalog, shortcut matching, session invalidation, focused-field checks, cleanup fact checks, inference output parsing, and safe model download policy.
+
+After installing the full Cohere model and the Samantha system voice, run ./test-live.sh for a speech test. It plays generated speech through the worker in real time and checks that a numbered list lands between two pieces of text in a Mac text view. This test leaves the microphone and global shortcuts alone.
 
 **Remove the app and its local data**
 

@@ -38,7 +38,7 @@ class RunnerTests(unittest.TestCase):
                 self.assertGreater(record["size_bytes"], 0)
 
     def test_models_are_allowlisted_and_no_remote_code_is_allowed(self):
-        self.assertEqual(len(RUNNER.SPEECH), 3)
+        self.assertEqual(len(RUNNER.SPEECH), 5)
         self.assertEqual(len(RUNNER.CLEANUP), 2)
         self.assertNotIn("*.py", RUNNER.SAFE_MODEL_PATTERNS)
 
@@ -201,6 +201,9 @@ class RunnerTests(unittest.TestCase):
 
         speech = locked_packages(RUNNER.PROFILE_LOCKS["speech"])
         cleanup = locked_packages(RUNNER.PROFILE_LOCKS["cleanup"])
+        live = locked_packages(RUNNER.PROFILE_LOCKS["live"])
+        self.assertNotIn("torch", live)
+        self.assertEqual(live["mlx-audio"], "0.6.10")
         self.assertEqual(speech["mlx-whisper"], "0.4.3")
         self.assertEqual(speech["torch"], "2.15.0")
         self.assertEqual(cleanup["mlx-lm"], "0.31.2")

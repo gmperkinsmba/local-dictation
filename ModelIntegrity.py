@@ -9,7 +9,7 @@ import stat
 
 
 CHUNK_SIZE = 1024 * 1024
-MAX_MODEL_FILE_SIZE = 2_000_000_000
+MAX_MODEL_FILE_SIZE = 2_600_000_000
 MAX_MODEL_TREE_ENTRIES = 256
 MANIFEST_PATH = pathlib.Path(__file__).resolve().with_name("model-integrity-manifest.json")
 

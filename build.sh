@@ -32,12 +32,15 @@ cat > "$BUILD/Info.plist" <<'PLIST'
 </dict></plist>
 PLIST
 swiftc -parse-as-library -O \
+  "$ROOT/Sources/LiveDictation.swift" \
   "$ROOT/Sources/ModelCatalog.swift" \
   "$ROOT/Sources/FisprWlow.swift" \
   -framework AppKit -framework AVFoundation -framework ApplicationServices \
   -framework CoreGraphics -framework Speech \
   -o "$APP/Contents/MacOS/LocalDictation"
 cp "$BUILD/Info.plist" "$APP/Contents/Info.plist"
+cp "$ROOT/LiveSpeech.py" "$ROOT/DictationText.py" "$APP/Contents/Resources/"
+cp "$ROOT/requirements/macos-arm64-py312-live.lock" "$APP/Contents/Resources/requirements/"
 cp "$ROOT/LocalModelRunner.py" "$APP/Contents/Resources/LocalModelRunner.py"
 cp "$ROOT/ModelIntegrity.py" "$APP/Contents/Resources/ModelIntegrity.py"
 cp "$ROOT/model-integrity-manifest.json" "$APP/Contents/Resources/model-integrity-manifest.json"

@@ -9,7 +9,7 @@ enum TestMain {
             if condition { print("ok  \(name)") }
             else { failures += 1; print("FAIL  \(name)") }
         }
-        check("speech model catalog has four choices", SpeechModel.allCases.count == 4)
+        check("speech model catalog has six choices", SpeechModel.allCases.count == 6)
         check("cleanup catalog has three choices", CleanupModel.allCases.count == 3)
         check("Apple Speech needs no downloaded model", SpeechModel.apple.repo == nil)
         check("cleanup off needs no downloaded model", CleanupModel.off.repo == nil)
@@ -77,8 +77,23 @@ enum TestMain {
         check("changed field selection is rejected", focus != movedSelection)
         check("changed field contents are rejected", focus != changedValue)
         check("secure text fields are rejected", secureFocus.isSecure && !secureFocus.isEditable)
+        check("Globe uses Fn key code and label", HotkeyState.globe.keyCode == 63 && HotkeyState.globe.label == "Globe / Fn")
+        check("only streaming choices enable live mode", SpeechModel.allCases.filter(\.live) == [.nano, .full])
+        check("no partial replacement of highlighted text", InlineDraft(value: "abc", selection: NSRange(location: 0, length: 1)) == nil)
+        check("invalid cursor is rejected", InlineDraft(value: "abc", selection: NSRange(location: 9, length: 0)) == nil)
+        var draft = InlineDraft(value: "🌿right", selection: NSRange(location: 2, length: 0))!
+        let inserted = draft.revise("Go now")
+        check("insert into a UTF-16 range between existing characters", inserted.range == NSRange(location: 2, length: 0) && draft.value == "🌿 Go now right")
+        let replaced = draft.revise("Go tomorrow.")
+        check("replace just the changed suffix", replaced.range == NSRange(location: 6, length: 4) && draft.value == "🌿 Go tomorrow. right")
+        _ = draft.revise("")
+        check("cancel restores text around the original cursor", draft.value == "🌿right" && draft.caret.location == 2)
+        let inbox = PCMInbox()
+        Data([1,2,3,4]).withUnsafeBytes { inbox.append($0.baseAddress!, count: 4) }
+        check("incomplete frames wait for more audio", inbox.take(minimum: 5) == nil)
+        check("audio flushes exactly once", inbox.take(minimum: 0) == Data([1,2,3,4]) && inbox.take(minimum: 0) == Data())
         let revisions = SpeechModel.allCases.compactMap(\.revision) + CleanupModel.allCases.compactMap(\.revision)
-        check("model revisions are full commit IDs", revisions.count == 5 && revisions.allSatisfy { $0.count == 40 })
+        check("model revisions are full commit IDs", revisions.count == 7 && revisions.allSatisfy { $0.count == 40 })
         print("\(failures == 0 ? "All checks passed" : "\(failures) checks failed")")
         if failures > 0 { exit(1) }
     }

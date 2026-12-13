@@ -11,7 +11,10 @@ import tempfile
 import signal
 from ModelIntegrity import verify_model
 
+LIVE = {"cohere-nano", "cohere-full"}
 SPEECH = {
+    "cohere-nano": ("mlx-community/cohere-transcribe-2.0-nano-8bit", "a672c2ff33b580749bd81473b4526a1a0b021e9f"),
+    "cohere-full": ("mlx-community/cohere-transcribe-2.0-8bit", "062c60e1cbad7fdb2591235b569fb8ba6b709f8b"),
     "whisper-tiny-en": ("mlx-community/whisper-tiny.en-mlx-4bit", "29d36db3e9797dd67b210d0ab965522035f82a8b"),
     "whisper-base-en": ("mlx-community/whisper-base.en-mlx-q4", "05ab7e95b795f9a4921b51a9573e7c9ffe506ae4"),
     "whisper-large-v3-turbo": ("mlx-community/whisper-large-v3-turbo", "a4aaeec0636e6fef84abdcbe3544cb2bf7e9f6fb"),
@@ -23,6 +26,7 @@ CLEANUP = {
 SAFE_MODEL_PATTERNS = ["*.safetensors", "*.npz", "*.json", "*.txt", "*.model", "*.tiktoken", "*.vocab", "*.merges", "*.jinja"]
 LOCK_ROOT = pathlib.Path(__file__).resolve().parent / "requirements"
 PROFILE_LOCKS = {
+    "live": LOCK_ROOT / "macos-arm64-py312-live.lock",
     "speech": LOCK_ROOT / "macos-arm64-py312-speech.lock",
     "cleanup": LOCK_ROOT / "macos-arm64-py312-cleanup.lock",
 }
@@ -68,7 +72,7 @@ def install_runtime_profile(venv, profile):
     ])
 
 
-def setup(runtime, use_speech, use_cleanup):
+def setup(runtime, use_speech, use_cleanup, live=False):
     if platform_check() != "arm64":
         raise RuntimeError("MLX model installs need an Apple silicon Mac. Apple Speech remains available where macOS supports on-device recognition.")
     if sys.version_info < (3, 12) or sys.version_info >= (3, 13):
@@ -79,6 +83,8 @@ def setup(runtime, use_speech, use_cleanup):
     if not venv.exists():
         say("Creating a private runtime in Application Support…")
         run_cancellable([sys.executable, "-m", "venv", str(runtime / ".venv")])
+    if live:
+        install_runtime_profile(venv, "live")
     if use_speech:
         say("Installing the pinned Whisper runtime…")
         install_runtime_profile(venv, "speech")
@@ -182,6 +188,7 @@ def main():
         if action == "install":
             command.add_argument("--model", required=True)
         if action == "setup":
+            command.add_argument("--live", action="store_true")
             command.add_argument("--speech", action="store_true")
             command.add_argument("--cleanup", action="store_true")
         if action == "transcribe":
@@ -192,7 +199,7 @@ def main():
     args = parser.parse_args()
     try:
         if args.action == "setup":
-            setup(args.runtime, args.speech, args.cleanup)
+            setup(args.runtime, args.speech, args.cleanup, args.live)
         elif args.action == "install":
             install_model(args.runtime, args.root, args.model)
         elif args.action == "transcribe":

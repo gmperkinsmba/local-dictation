@@ -26,7 +26,7 @@ final class DictationCapture {
     private var sessionID: UInt64 = 0
     private var captureModel: SpeechModel = .apple
 
-    func start(model: SpeechModel, sessionID: UInt64) throws {
+    func start(model: SpeechModel, sessionID: UInt64, live: PCMInbox? = nil) throws {
         guard !engine.isRunning else { return }
         self.sessionID = sessionID
         self.captureModel = model
@@ -43,7 +43,7 @@ final class DictationCapture {
         let captureID = generation.begin()
         outputURL = nil
         outputFile = nil
-        if model != .apple {
+        if model != .apple && !model.live {
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("local-dictation-\(UUID().uuidString).wav")
             outputURL = url
             outputFile = try AVAudioFile(forWriting: url, settings: targetFormat.settings, commonFormat: .pcmFormatInt16, interleaved: true)
@@ -96,7 +96,11 @@ final class DictationCapture {
                     status.pointee = .haveData
                     return buffer
                 }
-                if converted.frameLength > 0 { try? self.outputFile?.write(from: converted) }
+                if converted.frameLength > 0 {
+                    if let live, let samples = converted.int16ChannelData?[0] {
+                        live.append(samples, count: Int(converted.frameLength) * 2)
+                    } else { try? self.outputFile?.write(from: converted) }
+                }
             }
         }
         tapInstalled = true
@@ -104,7 +108,6 @@ final class DictationCapture {
         try engine.start()
         let work = DispatchWorkItem { [weak self] in
             self?.onLimit?(sessionID)
-            self?.stopAndTranscribe()
         }
         maxDurationWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 90, execute: work)
@@ -121,6 +124,7 @@ final class DictationCapture {
         let inferenceID = generation.current
         let deliveredSession = sessionID
         let model = captureModel
+        if model.live { cleanupAudio(); return }
         if model == .apple {
             let fallback = DispatchWorkItem { [weak self] in
                 guard let self, self.generation.accepts(inferenceID), !self.speechDelivered else { return }
@@ -209,10 +213,48 @@ struct FocusSignature: Equatable {
 }
 
 @MainActor
-private struct FocusedEditTarget {
+struct FocusedEditTarget {
     let processID: pid_t
     let element: AXUIElement
-    let signature: FocusSignature
+    private(set) var signature: FocusSignature
+    private(set) var draft: InlineDraft?
+    private(set) var interrupted = false
+
+    enum Revision { case inserted, unsupported, changed }
+
+    mutating func revise(_ text: String) -> Revision {
+        guard !interrupted, isStillFocused() else { interrupted = true; return .changed }
+        var editable = DarwinBoolean(false)
+        for name in [kAXSelectedTextAttribute, kAXSelectedTextRangeAttribute] {
+            guard AXUIElementIsAttributeSettable(element, name as CFString, &editable) == .success,
+                  editable.boolValue else { return draft == nil ? .unsupported : .changed }
+        }
+        if draft == nil, let value = Self.stringAttribute(element, kAXValueAttribute as CFString) {
+            draft = InlineDraft(value: value, selection: signature.selectedRange)
+        }
+        guard var next = draft else { return .unsupported }
+        let edit = next.revise(text)
+        guard edit.range.length > 0 || !edit.replacement.isEmpty else { return .inserted }
+        guard isStillFocused() else { interrupted = true; return .changed }
+        if edit.range != signature.selectedRange {
+            var range = CFRange(location: edit.range.location, length: edit.range.length)
+            guard let axRange = AXValueCreate(.cfRange, &range),
+                  AXUIElementSetAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, axRange) == .success else {
+                interrupted = true
+                return .changed
+            }
+            signature = FocusSignature(role: signature.role, subrole: signature.subrole,
+                                       valueDigest: signature.valueDigest, selectedRange: edit.range)
+        }
+        // Revalidate the digest and range immediately before each selected-text edit.
+        guard insertWithAccessibility(edit.replacement) else { interrupted = true; return .changed }
+        draft = next
+        signature = FocusSignature(role: signature.role, subrole: signature.subrole,
+                                   valueDigest: Data(SHA256.hash(data: Data(next.value.utf8))),
+                                   selectedRange: next.caret)
+        guard isStillFocused() else { interrupted = true; return .changed }
+        return .inserted
+    }
 
     static func capture(processID: pid_t) -> FocusedEditTarget? {
         guard AXIsProcessTrusted() else { return nil }
@@ -243,13 +285,16 @@ private struct FocusedEditTarget {
     }
 
     private static func signature(of element: AXUIElement) -> FocusSignature? {
-        guard let role = stringAttribute(element, kAXRoleAttribute as CFString),
+        guard let role = stringAttribute(element, kAXRoleAttribute as CFString) else { return nil }
+        let subrole = stringAttribute(element, kAXSubroleAttribute as CFString) ?? ""
+        guard role != "AXSecureTextField", subrole != "AXSecureTextField",
               let value = stringAttribute(element, kAXValueAttribute as CFString),
               let rawRange = copyAttribute(element, kAXSelectedTextRangeAttribute as CFString) else { return nil }
+        guard CFGetTypeID(rawRange) == AXValueGetTypeID() else { return nil }
         let rangeValue = rawRange as! AXValue
         var cfRange = CFRange()
-        guard AXValueGetValue(rangeValue, .cfRange, &cfRange) else { return nil }
-        let subrole = stringAttribute(element, kAXSubroleAttribute as CFString) ?? ""
+        guard AXValueGetValue(rangeValue, .cfRange, &cfRange), cfRange.location >= 0, cfRange.length >= 0,
+              cfRange.location <= value.utf16.count, cfRange.length <= value.utf16.count - cfRange.location else { return nil }
         let digest = Data(SHA256.hash(data: Data(value.utf8)))
         return FocusSignature(role: role, subrole: subrole, valueDigest: digest,
                               selectedRange: NSRange(location: cfRange.location, length: cfRange.length))
@@ -377,19 +422,22 @@ enum RuntimeBridge {
             }
             do {
                 try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+                let live = speech?.live == true
+                let speechRuntime = live ? support.appendingPathComponent("live") : runtime
+                let speechPython = speechRuntime.appendingPathComponent(".venv/bin/python")
                 if (speech != nil && speech != .apple) || (cleanup != nil && cleanup != .off) {
                     progress("Setting up the private local runtime…")
-                    var setupArguments = ["/usr/bin/env", "python3.12", runner.path, "setup", "--runtime", runtime.path, "--root", modelRoot.path]
-                    if let speech, speech != .apple { setupArguments.append("--speech") }
-                    if let cleanup, cleanup != .off { setupArguments.append("--cleanup") }
+                    var setupArguments = ["/usr/bin/env", "python3.12", runner.path, "setup", "--runtime", speechRuntime.path, "--root", modelRoot.path]
+                    if let speech, speech != .apple { setupArguments.append(live ? "--live" : "--speech") }
+                    if let cleanup, cleanup != .off, !live { setupArguments.append("--cleanup") }
                     try run(setupArguments, input: nil, installationID: installationID, output: progress)
                 }
                 if let speech, speech != .apple {
                     guard let id = speech.repo.map({ _ in speech.rawValue }) else { throw RuntimeError.unknownModel }
                     progress("Installing \(speech.name)…")
-                    try run([runtimePython.path, runner.path, "install", "--runtime", runtime.path, "--root", modelRoot.path, "--model", id], input: nil, installationID: installationID, output: progress)
+                    try run([speechPython.path, runner.path, "install", "--runtime", speechRuntime.path, "--root", modelRoot.path, "--model", id], input: nil, installationID: installationID, output: progress)
                 }
-                if let cleanup, cleanup != .off {
+                if let cleanup, cleanup != .off, !live {
                     progress("Installing \(cleanup.name)…")
                     try run([runtimePython.path, runner.path, "install", "--runtime", runtime.path, "--root", modelRoot.path, "--model", cleanup.rawValue], input: nil, installationID: installationID, output: progress)
                 }
@@ -519,7 +567,8 @@ struct HotkeyState: Codable {
     var shift = true
     var option = false
     var command = false
-    var label: String { keyCode == 54 && command ? "Right Command" : "\(control ? "Control + " : "")\(shift ? "Shift + " : "")\(option ? "Option + " : "")\(command ? "Command + " : "")Space" }
+    static let globe = HotkeyState(keyCode: 63, control: false, shift: false)
+    var label: String { keyCode == 63 ? "Globe / Fn" : keyCode == 54 && command ? "Right Command" : "\(control ? "Control + " : "")\(shift ? "Shift + " : "")\(option ? "Option + " : "")\(command ? "Command + " : "")Space" }
     func matches(_ event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection([.control, .shift, .option, .command])
         var expected: NSEvent.ModifierFlags = []
@@ -640,14 +689,18 @@ final class MainWindow: NSWindowController {
     @objc private func selectionChanged() {
         guard let s = speech.selectedItem?.representedObject as? String, let speechModel = SpeechModel(rawValue: s),
               let c = cleanup.selectedItem?.representedObject as? String, let cleanupModel = CleanupModel(rawValue: c) else { return }
+        cleanup.isEnabled = !speechModel.live
+        if speechModel.live { cleanup.selectItem(at: 0) }
         preferences.speechModel = speechModel
-        preferences.cleanupModel = cleanupModel
+        preferences.cleanupModel = speechModel.live ? .off : cleanupModel
         speechDetails.stringValue = speechModel.detail
-        cleanupDetails.stringValue = cleanupModel.detail
+        cleanupDetails.stringValue = speechModel.live ? "Semi-formal English, lists, and sentence corrections run with live speech." : cleanupModel.detail
         let installedSpeech = RuntimeBridge.isInstalled(speechModel)
         let installedCleanup = RuntimeBridge.isInstalled(cleanupModel)
         installButton.title = onboarding || !installedSpeech || !installedCleanup ? "Select, Install, and Use" : "Use These Models"
-        if speechModel == .apple {
+        if speechModel.live {
+            status.stringValue = "Say “what I really mean is” to replace the last dictated sentence. Start with “numbered list” or “bullet points” for lists."
+        } else if speechModel == .apple {
             status.stringValue = "Apple Speech will run only when macOS says on-device recognition is available. It will never switch to network speech."
         } else if installedSpeech && installedCleanup {
             status.stringValue = "Selected models are installed. Their files stay in this account's Application Support folder."
@@ -659,15 +712,17 @@ final class MainWindow: NSWindowController {
     @objc private func changeShortcut() {
         let alert = NSAlert()
         alert.messageText = "Choose a hold-to-talk shortcut"
-        alert.informativeText = "This version supports Control + Shift + Space, Control + Option + Space, or Right Command."
+        alert.informativeText = "Hold Globe / Fn to speak. Other shortcuts are available when another app uses Globe."
         alert.addButton(withTitle: "Control + Shift + Space")
         alert.addButton(withTitle: "Control + Option + Space")
         alert.addButton(withTitle: "Right Command")
+        alert.addButton(withTitle: "Globe / Fn")
         alert.addButton(withTitle: "Cancel")
         switch alert.runModal() {
         case .alertFirstButtonReturn: binding = HotkeyState(keyCode: 49, control: true, shift: true, option: false, command: false)
         case .alertSecondButtonReturn: binding = HotkeyState(keyCode: 49, control: true, shift: false, option: true, command: false)
         case .alertThirdButtonReturn: binding = HotkeyState(keyCode: 54, control: false, shift: false, option: false, command: true)
+        case NSApplication.ModalResponse(rawValue: 1003): binding = .globe
         default: return
         }
         hotkey.stringValue = binding.label
@@ -679,6 +734,12 @@ final class MainWindow: NSWindowController {
         preferences.speechModel = speechModel
         preferences.cleanupModel = cleanupModel
         preferences.keepHistory = history.state == .on
+        if speechModel.live && RuntimeBridge.isInstalled(speechModel) &&
+            FileManager.default.isExecutableFile(atPath: RuntimeBridge.support.appendingPathComponent("live/.venv/bin/python").path) {
+            onSave?(preferences, binding)
+            status.stringValue = "Saved. Loading speech on this Mac…"
+            return
+        }
         status.stringValue = "Preparing selected models…"
         installButton.isEnabled = false
         cancelButton.isEnabled = true
@@ -797,6 +858,15 @@ final class FisprApp: NSObject, NSApplicationDelegate {
     private var settingsWindow: MainWindow?
     private var resultWindow: ResultWindow?
     private let capture = DictationCapture()
+    private let live = LiveWorker()
+    private let preview = LivePreview()
+    private var previewOnly = false
+    private var globeBusy: Bool {
+        binding.keyCode == 63 && !NSRunningApplication.runningApplications(withBundleIdentifier: "com.electron.wispr-flow").isEmpty
+    }
+    private var activeBinding: HotkeyState { globeBusy ? HotkeyState() : binding }
+    private var globeStart: DispatchWorkItem?
+    private var authorizationCheck: Timer?
     private var preferences = DictationPreferences()
     private var binding = HotkeyState()
     private var monitors: [Any] = []
@@ -822,6 +892,7 @@ final class FisprApp: NSObject, NSApplicationDelegate {
         capture.onLimit = { [weak self] sessionID in
             Task { @MainActor in
                 guard let self, self.isCurrentSession(sessionID) else { return }
+                self.endHolding()
                 self.statusItem.button?.toolTip = "90 second limit reached"
             }
         }
@@ -829,13 +900,34 @@ final class FisprApp: NSObject, NSApplicationDelegate {
             Task { @MainActor in self?.receivedSpeech(result, sessionID: sessionID) }
         }
         buildMenu()
+        live.onReady = { [weak self] in self?.readyForDictation() }
+        live.onUpdate = { [weak self] id, text, final, heard in
+            self?.receivedLive(id, text: text, final: final, heard: heard)
+        }
+        live.onFailure = { [weak self] issue in
+            guard let self else { return }
+            let last = self.latestPartial
+            let session = self.activeSessionID
+            self.invalidateSession()
+            self.refreshStatus()
+            self.statusItem.button?.title = "!"
+            self.statusItem.button?.toolTip = issue
+            if session != nil, !last.isEmpty { self.recover(last, warning: issue) }
+        }
+        live.load(preferences.speechModel)
+        refreshStatus()
         installMonitors()
+        for notification in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
+            NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(workspaceChanged(_:)), name: notification, object: nil)
+        }
+        if CommandLine.arguments.contains("--permissions") { requestPermissions() }
         if !UserDefaults.standard.bool(forKey: "configured") { openSettings(onboarding: true) }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         monitors.forEach(NSEvent.removeMonitor)
         invalidateSession()
+        live.stop()
         RuntimeBridge.terminateActiveProcessAndWait()
     }
 
@@ -852,6 +944,7 @@ final class FisprApp: NSObject, NSApplicationDelegate {
         UserDefaults.standard.set(try? JSONEncoder().encode(values), forKey: "preferences")
         UserDefaults.standard.set(try? JSONEncoder().encode(key), forKey: "hotkey")
         UserDefaults.standard.set(true, forKey: "configured")
+        live.load(values.speechModel)
         rebuildMenu()
     }
 
@@ -865,9 +958,21 @@ final class FisprApp: NSObject, NSApplicationDelegate {
     private func rebuildMenu() {
         guard let statusItem else { return }
         let menu = NSMenu()
-        let tip = NSMenuItem(title: "Hold \(binding.label) to dictate", action: nil, keyEquivalent: "")
+        let tip = NSMenuItem(title: "Hold \(activeBinding.label) to dictate", action: nil, keyEquivalent: "")
         tip.isEnabled = false
         menu.addItem(tip)
+        if globeBusy {
+            let use = NSMenuItem(title: "Use Globe / Fn and quit Wispr Flow", action: #selector(takeGlobe), keyEquivalent: "")
+            use.target = self
+            menu.addItem(use)
+        }
+        if preferences.speechModel.live {
+            for (title, action) in [("Learn a correction…", #selector(learn)), ("Check permissions…", #selector(requestPermissions)), ("Reload speech model", #selector(reload))] {
+                let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+                item.target = self
+                menu.addItem(item)
+            }
+        }
         menu.addItem(.separator())
         let settings = NSMenuItem(title: "Settings…", action: #selector(openSettingsMenu), keyEquivalent: ",")
         settings.target = self
@@ -889,6 +994,30 @@ final class FisprApp: NSObject, NSApplicationDelegate {
     }
 
     private func handleHotkey(_ event: NSEvent) {
+        if event.type == .keyDown, event.keyCode == 53, activeSessionID != nil {
+            if captureSpeechModel.live { _ = focusedTarget?.revise("") }
+            invalidateSession()
+            return
+        }
+        if binding.keyCode == 63 && event.keyCode != 63 && event.keyCode != 49 &&
+            !event.modifierFlags.contains(.function) { return }
+        let binding = activeBinding
+        if binding.keyCode == 63 {
+            if event.type == .flagsChanged && event.keyCode == 63 {
+                globeStart?.cancel()
+                globeStart = nil
+                if event.modifierFlags.contains(.function) {
+                    guard event.modifierFlags.intersection([.command, .option, .shift, .control]).isEmpty else { return }
+                    let work = DispatchWorkItem { [weak self] in self?.startHolding() }
+                    globeStart = work
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.07, execute: work)
+                } else if held { endHolding() }
+            } else if event.type == .keyDown && event.modifierFlags.contains(.function) {
+                globeStart?.cancel()
+                if held { invalidateSession() }
+            }
+            return
+        }
         if binding.keyCode == 54 {
             guard event.type == .flagsChanged && event.keyCode == 54 else { return }
             if event.modifierFlags.contains(.command) { startHolding() }
@@ -908,6 +1037,15 @@ final class FisprApp: NSObject, NSApplicationDelegate {
 
     private func startHolding() {
         guard !held else { return }
+        if preferences.speechModel.live {
+            guard live.ready else {
+                statusItem.button?.toolTip = "Loading speech. If this persists, reload the model."
+                return
+            }
+            guard activeSessionID == nil else { return }
+        }
+        latestPartial = ""
+        previewOnly = false
         if let previous = activeSessionID { RuntimeBridge.cancelSession(previous) }
         if captureActive { captureActive = false; capture.cancel() }
         focusedTarget = nil
@@ -921,11 +1059,13 @@ final class FisprApp: NSObject, NSApplicationDelegate {
     }
 
     private func endHolding() {
+        guard held else { return }
         held = false
         if captureActive {
             captureActive = false
             statusItem.button?.title = "LD"
             capture.stopAndTranscribe()
+            if captureSpeechModel.live { live.finish() }
         } else if let sessionID = activeSessionID {
             invalidateSession(matching: sessionID)
         }
@@ -937,7 +1077,7 @@ final class FisprApp: NSObject, NSApplicationDelegate {
             openSettings(onboarding: false, notice: "Allow Accessibility in System Settings to use the global shortcut. No audio has been recorded.")
             return
         }
-        let speechStatus = SFSpeechRecognizer.authorizationStatus()
+        let speechStatus: SFSpeechRecognizerAuthorizationStatus = model == .apple ? SFSpeechRecognizer.authorizationStatus() : .authorized
         let micStatus = AVCaptureDevice.authorizationStatus(for: .audio)
         let continueCapture = { [weak self] in
             Task { @MainActor in
@@ -951,7 +1091,8 @@ final class FisprApp: NSObject, NSApplicationDelegate {
                     if let processID = NSWorkspace.shared.frontmostApplication?.processIdentifier {
                         self.focusedTarget = FocusedEditTarget.capture(processID: processID)
                     } else { self.focusedTarget = nil }
-                    try self.capture.start(model: model, sessionID: sessionID)
+                    let audio = model.live ? self.live.begin(sessionID) : nil
+                    try self.capture.start(model: model, sessionID: sessionID, live: audio)
                     self.captureActive = true
                     self.statusItem.button?.title = "●"
                     self.statusItem.button?.toolTip = "Listening on this Mac. Release the shortcut to finish."
@@ -978,6 +1119,9 @@ final class FisprApp: NSObject, NSApplicationDelegate {
 
     private func invalidateSession(matching sessionID: UInt64? = nil) {
         if let sessionID, activeSessionID != sessionID { return }
+        globeStart?.cancel()
+        live.cancel()
+        preview.hide()
         let oldSession = activeSessionID
         sessions.invalidate()
         activeSessionID = nil
@@ -988,6 +1132,163 @@ final class FisprApp: NSObject, NSApplicationDelegate {
         if let oldSession { RuntimeBridge.cancelSession(oldSession) }
         statusItem?.button?.title = "LD"
     }
+
+    @objc private func workspaceChanged(_ note: Notification) {
+        guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+              app.bundleIdentifier == "com.electron.wispr-flow" else { return }
+        globeStart?.cancel()
+        if held { endHolding() }
+        rebuildMenu()
+        readyForDictation()
+    }
+
+    private func refreshStatus() {
+        // Expose setup state without any microphone data, focused text or transcript.
+        let status: [String: Any] = [
+            "model": preferences.speechModel.rawValue,
+            "loaded": live.ready,
+            "shortcut": activeBinding.label,
+            "microphone": AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
+            "accessibility": AXIsProcessTrusted()
+        ]
+        UserDefaults.standard.set(status, forKey: "setupStatus")
+    }
+
+    private func readyForDictation() {
+        refreshStatus()
+        statusItem.button?.title = "LD"
+        statusItem.button?.toolTip = "Hold \(activeBinding.label) to dictate"
+    }
+
+    @objc private func reload() {
+        invalidateSession()
+        live.load(preferences.speechModel)
+    }
+
+    @objc private func takeGlobe() {
+        guard AXIsProcessTrusted(), AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
+            requestPermissions()
+            return
+        }
+        guard !preferences.speechModel.live || live.ready else { return }
+        for app in NSRunningApplication.runningApplications(withBundleIdentifier: "com.electron.wispr-flow") {
+            app.terminate()
+        }
+    }
+
+    @objc private func requestPermissions() {
+        refreshStatus()
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .notDetermined:
+            AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
+                if granted { Task { @MainActor in self?.requestPermissions() } }
+            }
+        case .authorized:
+            if !AXIsProcessTrusted() {
+                let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+                _ = AXIsProcessTrustedWithOptions(options)
+                authorizationCheck?.invalidate()
+                authorizationCheck = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] timer in
+                    guard AXIsProcessTrusted() else { return }
+                    timer.invalidate()
+                    Task { @MainActor in
+                        self?.readyForDictation()
+                        self?.monitors.forEach(NSEvent.removeMonitor)
+                        self?.monitors.removeAll()
+                        self?.installMonitors()
+                    }
+                }
+            } else { readyForDictation() }
+        default:
+            NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!)
+        }
+    }
+
+    @objc private func learn() {
+        let alert = NSAlert()
+        alert.messageText = "Learn a correction"
+        alert.informativeText = "Enter a recurring mishearing and its spelling. Leave the second field blank to forget an entry. Changes apply from the next dictation."
+        let fields = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 70))
+        let heard = NSTextField(frame: NSRect(x: 0, y: 38, width: 320, height: 26))
+        let written = NSTextField(frame: NSRect(x: 0, y: 4, width: 320, height: 26))
+        heard.placeholderString = "What you saw"
+        written.placeholderString = "What to write"
+        fields.addSubview(heard)
+        fields.addSubview(written)
+        heard.nextKeyView = written
+        alert.accessoryView = fields
+        alert.window.initialFirstResponder = heard
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let key = heard.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let value = written.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty, key.count <= 100, value.count <= 160 else { NSSound.beep(); return }
+        do {
+            let url = RuntimeBridge.support.appendingPathComponent("vocabulary.json")
+            var terms: [String: String] = [:]
+            if FileManager.default.fileExists(atPath: url.path) {
+                terms = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: url))
+            }
+            terms[key] = value.isEmpty ? nil : value
+            let encoded = try JSONEncoder().encode(terms)
+            guard terms.count <= 256, encoded.count <= 65536 else { NSSound.beep(); return }
+            try encoded.write(to: url, options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        } catch { NSAlert(error: error).runModal() }
+    }
+
+    private func recover(_ text: String, warning: String) {
+        guard !text.isEmpty else { return }
+        let window = ResultWindow(rawText: text, cleanedText: nil, warning: warning)
+        window.onInsert = { [weak window] _ in window?.showNotice("Select and copy the text to your intended field.") }
+        resultWindow = window
+        window.showWindow(nil)
+    }
+
+    private func receivedLive(_ id: UInt64, text: String, final: Bool, heard: Bool) {
+        guard isCurrentSession(id) else { return }
+        latestPartial = text
+        if !final && text.isEmpty { return }
+        let state: FocusedEditTarget.Revision
+        if previewOnly { state = .unsupported }
+        else { state = focusedTarget?.revise(text) ?? .unsupported }
+        if !final {
+            switch state {
+            case .inserted: break
+            case .unsupported: previewOnly = true; preview.show(text)
+            case .changed: preview.show(text)
+            }
+            return
+        }
+        preview.hide()
+        sessions.invalidate()
+        activeSessionID = nil
+        RuntimeBridge.cancelSession(id)
+        readyForDictation()
+        let target = focusedTarget
+        focusedTarget = nil
+        latestPartial = ""
+        guard heard, !text.isEmpty else { return }
+        if preferences.keepHistory { saveHistory(text) }
+        switch state {
+        case .inserted: break
+        case .unsupported:
+            guard let target, target.isStillFocused() else {
+                recover(text, warning: "This app did not expose a safe cursor. Select and copy this text.")
+                return
+            }
+            if !target.insertWithAccessibility(text) {
+                paste(text, into: target) { [weak self] warning in
+                    if let warning { self?.recover(text, warning: warning) }
+                }
+            }
+        case .changed:
+            recover(text, warning: "The cursor or text changed. Check the existing text before copying this result.")
+        }
+    }
+
 
     private func receivedSpeech(_ result: Result<String, Error>, sessionID: UInt64) {
         guard isCurrentSession(sessionID) else { return }
@@ -1052,45 +1353,52 @@ final class FisprApp: NSObject, NSApplicationDelegate {
                 self?.resultWindow?.close()
                 return
             }
-            let pasteboard = NSPasteboard.general
-            guard target.isStillFocused(), let snapshot = PasteboardSnapshot.capture(pasteboard) else {
-                self?.resultWindow?.showNotice("The original text field changed or the clipboard could not be preserved. Text was not inserted.")
-                return
+            self?.paste(text, into: target) { [weak self] warning in
+                if let warning { self?.resultWindow?.showNotice(warning) }
+                else { self?.resultWindow?.close() }
             }
-            guard pasteboard.changeCount == snapshot.changeCount else {
-                self?.resultWindow?.showNotice("The clipboard changed. Text was not inserted.")
-                return
-            }
-            pasteboard.clearContents()
-            guard pasteboard.setString(text, forType: .string) else {
-                _ = snapshot.restore(pasteboard)
-                self?.resultWindow?.showNotice("The clipboard could not be prepared. Text was not inserted.")
-                return
-            }
-            let insertedClipboardChange = pasteboard.changeCount
-            guard target.isStillFocused(), pasteboard.changeCount == insertedClipboardChange else {
-                if pasteboard.changeCount == insertedClipboardChange { _ = snapshot.restore(pasteboard) }
-                self?.resultWindow?.showNotice("The original text field or clipboard changed. Text was not inserted.")
-                return
-            }
-            let source = CGEventSource(stateID: .combinedSessionState)
-            let down = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: true)
-            let up = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: false)
-            guard let down, let up else {
-                if pasteboard.changeCount == insertedClipboardChange { _ = snapshot.restore(pasteboard) }
-                self?.resultWindow?.showNotice("The paste shortcut could not be sent. Text was not inserted.")
-                return
-            }
-            down.flags = .maskCommand
-            up.flags = .maskCommand
-            down.post(tap: .cghidEventTap)
-            up.post(tap: .cghidEventTap)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
-                guard pasteboard.changeCount == insertedClipboardChange else { return }
-                _ = snapshot.restore(pasteboard)
-            }
-            self?.resultWindow?.close()
         }
+    }
+
+    private func paste(_ text: String, into target: FocusedEditTarget, completion: @escaping (String?) -> Void) {
+        let pasteboard = NSPasteboard.general
+        guard target.isStillFocused(), let snapshot = PasteboardSnapshot.capture(pasteboard) else {
+            completion("The original text field changed or the clipboard could not be preserved. Text was not inserted.")
+            return
+        }
+        guard pasteboard.changeCount == snapshot.changeCount else {
+            completion("The clipboard changed. Text was not inserted.")
+            return
+        }
+        pasteboard.clearContents()
+        guard pasteboard.setString(text, forType: .string) else {
+            _ = snapshot.restore(pasteboard)
+            completion("The clipboard could not be prepared. Text was not inserted.")
+            return
+        }
+        let insertedClipboardChange = pasteboard.changeCount
+        guard target.isStillFocused(), pasteboard.changeCount == insertedClipboardChange else {
+            if pasteboard.changeCount == insertedClipboardChange { _ = snapshot.restore(pasteboard) }
+            completion("The original text field or clipboard changed. Text was not inserted.")
+            return
+        }
+        let source = CGEventSource(stateID: .combinedSessionState)
+        let down = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: true)
+        let up = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: false)
+        guard let down, let up else {
+            if pasteboard.changeCount == insertedClipboardChange { _ = snapshot.restore(pasteboard) }
+            completion("The paste shortcut could not be sent. Text was not inserted.")
+            return
+        }
+        down.flags = .maskCommand
+        up.flags = .maskCommand
+        down.post(tap: .cghidEventTap)
+        up.post(tap: .cghidEventTap)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+            guard pasteboard.changeCount == insertedClipboardChange else { return }
+            _ = snapshot.restore(pasteboard)
+        }
+        completion(nil)
     }
 
     private func saveHistory(_ text: String) {
@@ -1114,6 +1422,7 @@ final class FisprApp: NSObject, NSApplicationDelegate {
     }
 
     private func openPrivacySettings() {
+        if preferences.speechModel.live { requestPermissions(); return }
         if !AXIsProcessTrusted() {
             let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
             _ = AXIsProcessTrustedWithOptions(options)

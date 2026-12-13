@@ -1,6 +1,9 @@
 import Foundation
 
 enum SpeechModel: String, CaseIterable, Identifiable, Codable {
+    case nano = "cohere-nano"
+    case full = "cohere-full"
+    var live: Bool { self == .nano || self == .full }
     case apple = "apple-on-device"
     case whisperTiny = "whisper-tiny-en"
     case whisperBase = "whisper-base-en"
@@ -9,6 +12,8 @@ enum SpeechModel: String, CaseIterable, Identifiable, Codable {
     var id: String { rawValue }
     var name: String {
         switch self {
+        case .nano: "Cohere Transcribe 2 Nano · Live"
+        case .full: "Cohere Transcribe 2 · Live"
         case .apple: "Apple Speech"
         case .whisperTiny: "Whisper Tiny English"
         case .whisperBase: "Whisper Base English"
@@ -17,6 +22,8 @@ enum SpeechModel: String, CaseIterable, Identifiable, Codable {
     }
     var detail: String {
         switch self {
+        case .nano: "Live English with semi-formal cleanup and voice commands. 568 MB of model files plus a private runtime."
+        case .full: "Larger live English model with semi-formal cleanup and voice commands. 2.57 GB of model files plus a private runtime."
         case .apple: "Built into macOS. Speed and memory are managed by the OS; no download. On-device English support varies."
         case .whisperTiny: "Fastest Whisper choice. About 51 MB model files; runtime also downloads a 139 MB PyTorch wheel. Allow about 0.5 GB of memory."
         case .whisperBase: "More speech detail. About 81 MB model files; runtime also downloads a 139 MB PyTorch wheel. Allow about 0.8 GB of memory."
@@ -25,6 +32,8 @@ enum SpeechModel: String, CaseIterable, Identifiable, Codable {
     }
     var repo: String? {
         switch self {
+        case .nano: "mlx-community/cohere-transcribe-2.0-nano-8bit"
+        case .full: "mlx-community/cohere-transcribe-2.0-8bit"
         case .apple: nil
         case .whisperTiny: "mlx-community/whisper-tiny.en-mlx-4bit"
         case .whisperBase: "mlx-community/whisper-base.en-mlx-q4"
@@ -33,6 +42,8 @@ enum SpeechModel: String, CaseIterable, Identifiable, Codable {
     }
     var revision: String? {
         switch self {
+        case .nano: "a672c2ff33b580749bd81473b4526a1a0b021e9f"
+        case .full: "062c60e1cbad7fdb2591235b569fb8ba6b709f8b"
         case .apple: nil
         case .whisperTiny: "29d36db3e9797dd67b210d0ab965522035f82a8b"
         case .whisperBase: "05ab7e95b795f9a4921b51a9573e7c9ffe506ae4"

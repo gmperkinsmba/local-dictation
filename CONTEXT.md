@@ -1,6 +1,6 @@
 # Context
 
-Local Dictation turns a held keyboard shortcut into reviewed text in the app that had focus when recording began.
+Local Dictation turns a held keyboard shortcut into live or reviewed text in the app that had focus when recording began.
 
 First principle: turn speech into clean text locally while users control models, edits, and insertion.
 
@@ -9,15 +9,15 @@ First principle: turn speech into clean text locally while users control models,
 - Speech model choice is the local recognizer selected by the user.
 - Cleanup model choice is a local text model selected by the user, or Off.
 - Dictation preferences are local app settings. Transcript history is off until enabled.
-- A capture is one microphone session, limited to 90 seconds. Apple Speech uses the live stream in memory. Whisper uses a temporary WAV that is deleted after inference or cancellation.
+- A capture is one microphone session, limited to 90 seconds. Apple Speech uses the live stream in memory. Cohere uses a persistent local worker with one partial in flight. It releases the session audio and interim text on finalization or cancellation. Whisper uses a temporary WAV that is deleted after inference or cancellation.
 - Model files live in the user's Application Support folder, outside this repository.
 - Earlier builds used the display name Fispr Wlow. The display name is now Local Dictation. Keep bundle identifier `com.gmperkinsmba.fisprwlow` and the `~/Library/Application Support/Fispr Wlow` data folder unchanged so existing settings, models, and opt-in history remain available.
 
 ## Invariants
 
-- Speech recognition uses Apple Speech only when macOS reports on-device support, with network recognition disabled, or it uses the selected local MLX Whisper model.
+- Speech recognition uses Apple Speech only when macOS reports on-device support, with network recognition disabled, or it uses the selected local MLX Whisper or Cohere model.
 - There is no cloud fallback. A missing model or denied permission stops the session with an error.
-- Cleanup cannot run commands. Text remains visible for review before the user chooses which version to insert.
-- If cleanup changes a recognized number or capitalized name token, the app shows the speech result unchanged.
-- Insertion requires the same nonsecure editable field, value, and selection that had focus at capture start. It uses direct accessibility text insertion when supported, or a paste fallback that restores all clipboard types unless the user changes the clipboard. It never sends Return.
+- Cleanup cannot execute system commands. Live dictation applies English formatting rules and a local spelling dictionary. Spoken revisions address only text dictated during the current hold. Review mode waits for the user to choose a version.
+- If the separate cleanup model changes a recognized number or capitalized name token, the app shows the speech result unchanged.
+- Insertion starts in the original nonsecure editable field. Each live update verifies the expected value and selection from the previous edit. It replaces only the changed suffix of the current draft. An existing selection waits for release. A mismatch stops insertion. It uses direct accessibility text insertion when supported, or a paste fallback that restores all clipboard types unless the user changes the clipboard. It never sends Return.
 - Installed model repositories are revision-pinned and download only weight and data files. Model code is not loaded.
