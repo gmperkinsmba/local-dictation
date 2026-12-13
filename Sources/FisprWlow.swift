@@ -348,12 +348,26 @@ struct FocusedEditTarget {
 
     static func terminalArea(at point: CGPoint) -> AXUIElement? {
         guard AXIsProcessTrusted() else { return nil }
-        var hit: AXUIElement?
-        guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &hit) == .success,
-              var area = hit else { return nil }
+        func hit(in root: AXUIElement) -> AXUIElement? {
+            var element: AXUIElement?
+            guard AXUIElementCopyElementAtPosition(root, Float(point.x), Float(point.y), &element) == .success else { return nil }
+            return element
+        }
+        guard var area = hit(in: AXUIElementCreateSystemWide()) else { return nil }
         var pid: pid_t = 0
-        guard AXUIElementGetPid(area, &pid) == .success,
-              NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.apple.Terminal" else { return nil }
+        guard AXUIElementGetPid(area, &pid) == .success else { return nil }
+        // The preview and meter ignore mouse events, but Accessibility may hit them.
+        if pid == getpid(), let primary = NSScreen.screens.first,
+           NSApp.windows.contains(where: {
+               $0.isVisible && $0.ignoresMouseEvents &&
+               $0.frame.contains(CGPoint(x: point.x, y: primary.frame.maxY - point.y))
+           }), let front = NSWorkspace.shared.frontmostApplication,
+           front.bundleIdentifier == "com.apple.Terminal",
+           let underneath = hit(in: AXUIElementCreateApplication(front.processIdentifier)) {
+            area = underneath
+            guard AXUIElementGetPid(area, &pid) == .success else { return nil }
+        }
+        guard NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.apple.Terminal" else { return nil }
         // A link in the buffer can be a child of the text area.
         for _ in 0..<4 {
             if stringAttribute(area, kAXRoleAttribute as CFString) == "AXTextArea" { return area }
@@ -369,7 +383,7 @@ struct FocusedEditTarget {
         return capture(processID: front.processIdentifier, live: true)
     }
 
-    // Read-only check from the installed app. No microphone, input events or clipboard access.
+    // Exercise the actual click handler without posting events or touching the clipboard.
     static func checkTerminal() -> String {
         guard AXIsProcessTrusted() else { return "Accessibility access is off." }
         guard NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.Terminal" else {
@@ -379,8 +393,18 @@ struct FocusedEditTarget {
               let bounds = DictationPlacement.accessibilityFrame(window) else {
             return "No eligible Terminal prompt. Check the selection and Secure Keyboard Entry."
         }
-        let center = CGPoint(x: bounds.midX, y: bounds.midY)
-        guard let area = terminalArea(at: center), CFEqual(area, target.element), target.isStillFocused() else {
+        guard let primary = NSScreen.screens.first else { return "No active display." }
+        let center = CGPoint(x: bounds.midX, y: primary.frame.maxY - bounds.midY)
+        var click = TerminalClick()
+        var selected: FocusedEditTarget?
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            guard let event = NSEvent.mouseEvent(with: type, location: center, modifierFlags: [.function],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil,
+                eventNumber: 1, clickCount: 1, pressure: 1) else { return "Could not check the click location." }
+            _ = click.handle(event, recording: true, target: &selected)
+        }
+        click.finish(target: &selected)
+        guard let selected, CFEqual(selected.element, target.element), selected.isStillFocused() else {
             return "The center of the window does not match the focused Terminal text area."
         }
         return "Terminal hit test and paste destination match."
@@ -475,27 +499,56 @@ struct FocusedEditTarget {
 /// A click selects a Terminal destination only while recording. Never follow focus alone.
 @MainActor
 struct TerminalClick {
-    private var pressed: AXUIElement?
+    private var pressed: (area: AXUIElement, point: CGPoint)?
+    private var waitingForFocus: AXUIElement?
 
-    mutating func cancel() { pressed = nil }
+    mutating func cancel() {
+        pressed = nil
+        waitingForFocus = nil
+    }
+
+    // A background Terminal window can still be activating at mouse-up. Only
+    // the area actually clicked may take the pending paste when recording stops.
+    mutating func finish(target: inout FocusedEditTarget?, buttonDown: Bool = NSEvent.pressedMouseButtons & 1 != 0,
+                         hitTest: @MainActor (CGPoint) -> AXUIElement? = FocusedEditTarget.terminalArea,
+                         capture: @MainActor () -> FocusedEditTarget? = FocusedEditTarget.captureTerminal) {
+        defer { cancel() }
+        guard target == nil, !buttonDown else { return }
+        // A window activation can consume mouse-up. Require the same hit and
+        // a released button before accepting a press without its paired event.
+        let expected: AXUIElement
+        if let waitingForFocus { expected = waitingForFocus }
+        else if let pressed, let area = hitTest(pressed.point), CFEqual(pressed.area, area) { expected = area }
+        else { return }
+        guard let current = capture(), current.isTerminal, CFEqual(current.element, expected) else { return }
+        target = current
+    }
 
     mutating func handle(_ event: NSEvent, recording: Bool, target: inout FocusedEditTarget?,
                          hitTest: @MainActor (CGPoint) -> AXUIElement? = FocusedEditTarget.terminalArea,
                          capture: @MainActor () -> FocusedEditTarget? = FocusedEditTarget.captureTerminal) -> Bool {
         let down = pressed
-        pressed = nil
+        cancel()
         if event.type != .leftMouseUp { target?.interruptTerminal() }
-        guard recording, event.type == .leftMouseDown || event.type == .leftMouseUp,
-              event.clickCount == 1, event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+        guard recording, event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
               target?.draft?.rendered.isEmpty != false, let point = event.cgEvent?.location else { return false }
         if event.type == .leftMouseDown {
-            pressed = hitTest(point)
+            guard event.clickCount <= 1, let area = hitTest(point) else { return false }
+            pressed = (area, point)
             // Don't write a new partial in the old field during the focus change.
-            if pressed != nil { target = nil }
+            target = nil
             return false
         }
-        guard let down, let up = hitTest(point), CFEqual(down, up),
-              let current = capture(), current.isTerminal, CFEqual(current.element, down) else { return false }
+        guard let down, hypot(point.x - down.point.x, point.y - down.point.y) <= 4 else { return false }
+        if event.type == .leftMouseDragged {
+            pressed = down
+            return false
+        }
+        guard event.type == .leftMouseUp, let up = hitTest(point), CFEqual(down.area, up) else { return false }
+        guard let current = capture(), current.isTerminal, CFEqual(current.element, up) else {
+            waitingForFocus = up
+            return false
+        }
         target = current
         return true
     }
@@ -1102,6 +1155,7 @@ final class FisprApp: NSObject, NSApplicationDelegate {
     private var captureActive = false
     private var focusedTarget: FocusedEditTarget?
     private var terminalClick = TerminalClick()
+    private var insertionStatus = "idle"
     private var latestPartial = ""
     private var sessions = SessionGate()
     private var activeSessionID: UInt64?
@@ -1246,6 +1300,7 @@ final class FisprApp: NSObject, NSApplicationDelegate {
     @objc private func frontAppChanged(_ notification: Notification) {
         // Activation for the clicked Terminal may arrive after mouse-up.
         let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+        if app?.bundleIdentifier != "com.apple.Terminal" { terminalClick.cancel() }
         focusedTarget?.interruptTerminal(unlessActivated: app?.processIdentifier)
     }
 
@@ -1271,7 +1326,7 @@ final class FisprApp: NSObject, NSApplicationDelegate {
             return
         }
         if event.type == .keyDown {
-            terminalClick.cancel()
+            if !FocusedEditTarget.isTyping(event) { terminalClick.cancel() }
             focusedTarget?.noteKey(event)
         }
         if binding.keyCode == 63 {
@@ -1376,7 +1431,10 @@ final class FisprApp: NSObject, NSApplicationDelegate {
             captureActive = false
             statusItem.button?.title = "LD"
             capture.stopAndTranscribe()
-            if captureSpeechModel.live { live.finish() }
+            if captureSpeechModel.live {
+                terminalClick.finish(target: &focusedTarget)
+                live.finish()
+            }
         } else if let sessionID = activeSessionID {
             invalidateSession(matching: sessionID)
         }
@@ -1403,6 +1461,8 @@ final class FisprApp: NSObject, NSApplicationDelegate {
                     if access == .insert, let processID = NSWorkspace.shared.frontmostApplication?.processIdentifier {
                         self.focusedTarget = FocusedEditTarget.capture(processID: processID, live: model.live)
                     } else { self.focusedTarget = nil }
+                    // Terminal receives no partial edits. Check its focus at paste time.
+                    self.previewOnly = self.focusedTarget?.isTerminal == true
                     let audio = model.live ? self.live.begin(sessionID) : nil
                     let level = MicrophoneLevel()
                     let handsFree = self.gesture.latched
@@ -1469,6 +1529,7 @@ final class FisprApp: NSObject, NSApplicationDelegate {
     private func refreshStatus() {
         // Expose setup state without any microphone data, focused text or transcript.
         let status: [String: Any] = [
+            "insertion": insertionStatus,
             "mode": held ? (gesture.latched ? "hands-free" : "hold") : "idle",
             "model": preferences.speechModel.rawValue,
             "loaded": live.ready,
@@ -1600,6 +1661,7 @@ final class FisprApp: NSObject, NSApplicationDelegate {
             }
             return
         }
+        defer { refreshStatus() }
         preview.hide()
         sessions.invalidate()
         activeSessionID = nil
@@ -1609,24 +1671,31 @@ final class FisprApp: NSObject, NSApplicationDelegate {
         focusedTarget = nil
         latestPartial = ""
         guard heard else {
+            insertionStatus = "no speech"
             preview.notice("Local Dictation heard no speech. Check the microphone input in Sound settings.")
             return
         }
-        guard !text.isEmpty else { return }
+        guard !text.isEmpty else { insertionStatus = "empty"; return }
         if preferences.keepHistory { saveHistory(text) }
         switch state {
-        case .inserted: break
+        case .inserted: insertionStatus = "inserted"
         case .unsupported:
             guard let target, target.isStillFocused() else {
+                if let target { insertionStatus = target.interrupted ? "interrupted" : "focus changed" }
+                else { insertionStatus = "no eligible destination" }
                 recover(text)
                 return
             }
-            if !target.insertWithAccessibility(text) {
+            if target.insertWithAccessibility(text) {
+                insertionStatus = "inserted"
+            } else {
                 paste(text, into: target) { [weak self] warning in
+                    self?.insertionStatus = warning ?? "paste shortcut posted"
                     if warning != nil { self?.recover(text) }
                 }
             }
         case .changed:
+            insertionStatus = "draft changed"
             recover(text)
         }
     }

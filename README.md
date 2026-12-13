@@ -35,7 +35,7 @@ Live updates need a standard editable field with a readable value, a cursor and 
 
 If Local Dictation can't insert the text, it copies the full transcript to your clipboard. Press **⌘V** to paste it anywhere. A notice disappears after five seconds. **Escape** dismisses it early and leaves the text on your clipboard. If you saw part of the draft appear in the original field, check for duplicate text before you paste. If the clipboard is unavailable, choose **Recover dictation…** in the LD menu.
 
-In Apple Terminal, you can start speaking first. While you record, click once inside the Terminal window you want. You can click the same prompt again or pick a different window. The meter and preview follow your click. If a draft already appeared in another app, Local Dictation won't paste a second copy into Terminal.
+In Apple Terminal, you can start speaking first. While you record, click once in the text area of the window you want. You can click the same prompt again or pick a different window. If Terminal is still switching windows when you release the mouse, Local Dictation checks the clicked prompt again when you finish speaking. If a draft already appeared in another app, Local Dictation won't paste a second copy into Terminal.
 
 Keep that prompt in focus. You can type letters and spaces while you speak. Finish with Fn to paste once. Local Dictation checks the window and text area, so new output can scroll by. A drag, a click outside the text area, a navigation key, a shortcut or a switch to another app blocks the paste. The microphone stays on. If you select text or use Secure Keyboard Entry, the app skips the paste. Terminal gets one line, even for lists, so a line break can't run a command.
 
@@ -108,6 +108,8 @@ The Whisper models support English. Each card shows its model-file download and 
 - Local model install needs an internet connection. Audio and transcript inference do not.
 
 ## Checks
+
+To check the last insertion, run `defaults read com.gmperkinsmba.fisprwlow setupStatus`. The insertion status shows whether Local Dictation sent the paste shortcut or why it stopped. It doesn't include dictated text, clipboard data or window titles.
 
 Run the local core checks:
 

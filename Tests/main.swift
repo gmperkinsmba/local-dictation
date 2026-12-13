@@ -22,8 +22,8 @@ enum TestMain {
         var click = TerminalClick()
         @discardableResult
         func mouse(_ type: NSEvent.EventType, over area: AXUIElement?, focus: FocusedEditTarget? = nil,
-                   recording: Bool = true, flags: NSEvent.ModifierFlags = [.function], count: Int = 1) -> Bool {
-            let event = NSEvent.mouseEvent(with: type, location: CGPoint(x: 30, y: 50), modifierFlags: flags,
+                   recording: Bool = true, flags: NSEvent.ModifierFlags = [.function], count: Int = 1, dx: CGFloat = 0) -> Bool {
+            let event = NSEvent.mouseEvent(with: type, location: CGPoint(x: 30 + dx, y: 50), modifierFlags: flags,
                                           timestamp: 1, windowNumber: 0, context: nil, eventNumber: 1,
                                           clickCount: count, pressure: 1)!
             return click.handle(event, recording: recording, target: &target,
@@ -48,12 +48,43 @@ enum TestMain {
         mouse(.leftMouseDown, over: first.element)
         check("focus must match the clicked text area",
               !mouse(.leftMouseUp, over: first.element, focus: second) && target == nil)
+        click.finish(target: &target, buttonDown: false, capture: { first })
+        check("a window that finishes activating before Fn release gets the paste",
+              target.map { CFEqual($0.element, first.element) } == true)
+        mouse(.leftMouseDown, over: first.element)
+        mouse(.leftMouseUp, over: first.element, focus: nil)
+        click.finish(target: &target, buttonDown: false, capture: { second })
+        check("Fn release cannot substitute the wrong Terminal window", target == nil)
+        click.finish(target: &target, buttonDown: false, capture: { first })
+        check("a stale click cannot survive into another recording", target == nil)
+        mouse(.leftMouseDown, over: first.element)
+        mouse(.leftMouseUp, over: first.element, focus: nil)
+        click.cancel()
+        click.finish(target: &target, buttonDown: false, capture: { first })
+        check("an interruption cancels a pending Terminal click", target == nil)
+        mouse(.leftMouseDown, over: first.element)
+        click.finish(target: &target, buttonDown: true, hitTest: { _ in first.element }, capture: { first })
+        check("Fn release with the mouse still held cannot choose a window", target == nil)
+        mouse(.leftMouseDown, over: first.element)
+        click.finish(target: &target, buttonDown: false, hitTest: { _ in second.element }, capture: { first })
+        check("a missing mouse-up cannot accept a different area under the pointer", target == nil)
+        mouse(.leftMouseDown, over: second.element)
+        click.finish(target: &target, buttonDown: false, hitTest: { _ in second.element }, capture: { second })
+        check("a consumed mouse-up can recover the same verified Terminal",
+              target.map { CFEqual($0.element, second.element) } == true)
         mouse(.leftMouseDown, over: first.element)
         check("a release in another text area is rejected",
               !mouse(.leftMouseUp, over: second.element, focus: second))
         mouse(.leftMouseDown, over: first.element)
-        mouse(.leftMouseDragged, over: first.element)
+        mouse(.leftMouseDragged, over: first.element, dx: 30)
         check("a drag cannot select a paste destination", !mouse(.leftMouseUp, over: first.element, focus: first))
+        mouse(.leftMouseDown, over: first.element)
+        mouse(.leftMouseDragged, over: first.element, dx: 1)
+        check("one point of pointer movement still counts as a click",
+              mouse(.leftMouseUp, over: first.element, focus: first, dx: 1))
+        mouse(.leftMouseDown, over: second.element)
+        check("a release with no click count still completes the original single click",
+              mouse(.leftMouseUp, over: second.element, focus: second, count: 0))
         mouse(.leftMouseDown, over: first.element)
         check("a click after recording cannot redirect a pending result",
               !mouse(.leftMouseUp, over: first.element, focus: first, recording: false))
@@ -68,6 +99,8 @@ enum TestMain {
         mouse(.leftMouseDown, over: first.element)
         check("a failed safety check leaves no destination",
               !mouse(.leftMouseUp, over: first.element, focus: nil) && target == nil)
+        click.finish(target: &target, buttonDown: false, capture: { nil })
+        check("a selection or secure input at release still blocks the paste", target == nil)
         var draft = InlineDraft(value: "", selection: NSRange(location: 0, length: 0))!
         _ = draft.revise("Already inserted")
         target = .fixture(element: first.element, window: nil, draft: draft)
