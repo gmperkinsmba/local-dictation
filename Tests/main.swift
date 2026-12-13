@@ -84,6 +84,16 @@ enum TestMain {
         }
         _ = NSApplication.shared
         checkTerminalClicks(check)
+        check("a delivered Fn shortcut still starts live speech without Accessibility",
+              DictationAccess.resolve(model: .full, microphone: true, speech: false, accessibility: false) == .preview)
+        check("with Accessibility the same shortcut uses automatic insertion",
+              DictationAccess.resolve(model: .full, microphone: true, speech: false, accessibility: true) == .insert)
+        if case .blocked(let message) = DictationAccess.resolve(model: .nano, microphone: false, speech: true, accessibility: true) {
+            check("denied microphone access names the missing permission", message.contains("Microphone"))
+        } else { check("denied microphone access blocks capture", false) }
+        if case .blocked(let message) = DictationAccess.resolve(model: .apple, microphone: true, speech: false, accessibility: true) {
+            check("Apple Speech still requires Speech Recognition", message.contains("Speech Recognition"))
+        } else { check("denied Speech Recognition blocks Apple Speech", false) }
         let review = ResultWindow(rawText: "Blue apples", cleanedText: nil)
         let window = review.window!
         let board = NSPasteboard.withUniqueName()

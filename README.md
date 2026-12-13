@@ -64,7 +64,7 @@ open "$HOME/Applications/Local Dictation.app"
 
 The app stays in the menu bar. Choose Quit Local Dictation from its menu to close it.
 
-If you start the app at login, open the installed copy without arguments. A changed ad-hoc signature can make macOS ask for access again after an update. If the shortcut stops working, choose **Check permissions…** in the LD menu for a live model.
+If you start the app at login, open the installed copy without arguments. A changed ad-hoc signature can make macOS ask for access again after an update. Your model and shortcut stay selected. If macOS still delivers Fn but blocks automatic paste, live dictation previews your words and copies the transcript when you finish. Choose **Check permissions…** in the LD menu to restore automatic paste.
 
 If you have an earlier build, quit Fispr Wlow before opening Local Dictation. The new display name keeps the old bundle identifier and settings, so your choices carry over. Remove the old `~/Applications/Fispr Wlow.app` copy after confirming the new app opens.
 
@@ -103,7 +103,7 @@ The Whisper models support English. Each card shows its model-file download and 
 - In review mode, cleanup text is shown next to the recognized text. If cleanup changes a recognized number or capitalized name, only the original is offered.
 - In Review, select text and press **⌘C** to copy it. **⌘A**, **⌘V** and **⌘X** select all, paste and cut in the active field.
 - Automatic insertion checks that the original field or the Terminal prompt you clicked still has focus. It pastes without pressing Return and restores the previous clipboard if it hasn't changed. Text you copy yourself stays on the clipboard.
-- Global shortcut, microphone, and Apple Speech permissions can be changed in System Settings. If a permission is denied, dictation stops.
+- You can change permissions in System Settings. All models need Microphone. Apple Speech also needs Speech Recognition. Automatic insertion needs Accessibility.
 - The app supports English and four shortcut choices. Holds and review mode recordings stop after 90 seconds.
 - Local model install needs an internet connection. Audio and transcript inference do not.
 

@@ -305,7 +305,11 @@ final class LivePreview {
         cancelNotice()
         guard let screen = DictationPlacement.capture(NSWorkspace.shared.frontmostApplication?.processIdentifier) ?? placement else { return }
         let title = copied ? (partial ? "Partial dictation copied to clipboard" : "Dictation copied to clipboard") : "Couldn’t copy dictation"
-        let detail = copied ? (partial ? "Recording stopped early. Paste with ⌘V." : "Couldn’t insert the text. Paste anywhere with ⌘V.") : "Open the LD menu and choose Recover dictation."
+        let detail: String
+        if !copied { detail = "Open the LD menu and choose Recover dictation." }
+        else if partial { detail = "Recording stopped early. Paste with ⌘V." }
+        else if !AXIsProcessTrusted() { detail = "Paste with ⌘V. Enable Accessibility for automatic paste." }
+        else { detail = "Couldn’t insert the text. Paste anywhere with ⌘V." }
         let message = NSMutableAttributedString(string: title + "\n", attributes: [
             .font: NSFont.systemFont(ofSize: 15, weight: .semibold), .foregroundColor: NSColor.labelColor
         ])

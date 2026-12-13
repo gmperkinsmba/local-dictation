@@ -17,7 +17,7 @@ First principle: turn speech into clean text locally while users control models,
 ## Invariants
 
 - Speech recognition uses Apple Speech only when macOS reports on-device support, with network recognition disabled, or it uses the selected local MLX Whisper or Cohere model.
-- There is no cloud fallback. A missing model or denied permission stops the session with an error.
+- There is no cloud fallback. A missing model or denied microphone access stops the session. Apple Speech also requires Speech Recognition. If macOS delivers a live shortcut without Accessibility, preview and copy the transcript. Require Accessibility for automatic insertion. Never open model settings in response to a dictation shortcut.
 - Cleanup cannot execute system commands. Live dictation applies English formatting rules and a local spelling dictionary. Spoken revisions address only text dictated during the current hold. Review mode waits for the user to choose a version.
 - If the separate cleanup model changes a recognized number or capitalized name token, the app shows the speech result unchanged.
 - Insertion starts in the original nonsecure editable field. Each live update verifies the expected value and selection from the previous edit. It replaces only the changed suffix of the current draft. An existing selection waits for release. A mismatch stops insertion. It uses direct accessibility text insertion when supported, or a paste fallback that restores all clipboard types unless the user changes the clipboard. It never sends Return.

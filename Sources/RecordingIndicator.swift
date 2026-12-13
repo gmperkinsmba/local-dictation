@@ -26,7 +26,7 @@ struct DictationPlacement {
     @MainActor static func capture(_ pid: pid_t?) -> DictationPlacement? {
         let screens = NSScreen.screens
         guard let primary = screens.first else { return nil }
-        if let pid, let window = FocusedEditTarget.focusedWindow(in: AXUIElementCreateApplication(pid)),
+        if let pid, AXIsProcessTrusted(), let window = FocusedEditTarget.focusedWindow(in: AXUIElementCreateApplication(pid)),
            let bounds = accessibilityFrame(window) {
             let rect = appKitFrame(bounds, primaryTop: primary.frame.maxY)
             let overlaps = screens.map { ($0.visibleFrame, $0.visibleFrame.intersection(rect)) }

@@ -194,7 +194,7 @@ final class DictationCapture {
 }
 
 enum CaptureError: LocalizedError {
-    case microphoneUnavailable, audioConversion, appleSpeechUnavailable, onDeviceSpeechUnavailable, noSpeech, permissions
+    case microphoneUnavailable, audioConversion, appleSpeechUnavailable, onDeviceSpeechUnavailable, noSpeech
     var errorDescription: String? {
         switch self {
         case .microphoneUnavailable: "No microphone input is available."
@@ -202,8 +202,20 @@ enum CaptureError: LocalizedError {
         case .appleSpeechUnavailable: "Apple Speech is unavailable. Choose an installed Whisper model in Settings."
         case .onDeviceSpeechUnavailable: "Apple cannot recognize this language on-device. No audio was sent online. Choose an installed Whisper model."
         case .noSpeech: "No speech was recognized."
-        case .permissions: "Allow Microphone, Speech Recognition, and Accessibility access in System Settings."
         }
+    }
+}
+
+enum DictationAccess: Equatable {
+    case insert, preview, blocked(String)
+
+    static func resolve(model: SpeechModel, microphone: Bool, speech: Bool, accessibility: Bool) -> Self {
+        guard microphone else { return .blocked("Allow Microphone for Local Dictation in System Settings.") }
+        if model == .apple && !speech { return .blocked("Allow Speech Recognition for Local Dictation in System Settings.") }
+        if accessibility { return .insert }
+        // macOS can deliver Fn even when it denies permission to edit another app.
+        if model.live { return .preview }
+        return .blocked("Allow Accessibility for Local Dictation in System Settings.")
     }
 }
 
@@ -335,6 +347,7 @@ struct FocusedEditTarget {
     }
 
     static func terminalArea(at point: CGPoint) -> AXUIElement? {
+        guard AXIsProcessTrusted() else { return nil }
         var hit: AXUIElement?
         guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &hit) == .success,
               var area = hit else { return nil }
@@ -1371,22 +1384,23 @@ final class FisprApp: NSObject, NSApplicationDelegate {
 
     private func beginWhenAuthorized(sessionID: UInt64, model: SpeechModel) {
         guard !captureActive else { return }
-        guard AXIsProcessTrusted() else {
-            openSettings(onboarding: false, notice: "Allow Accessibility in System Settings to use the global shortcut. No audio has been recorded.")
-            return
-        }
         let speechStatus: SFSpeechRecognizerAuthorizationStatus = model == .apple ? SFSpeechRecognizer.authorizationStatus() : .authorized
         let micStatus = AVCaptureDevice.authorizationStatus(for: .audio)
         let continueCapture = { [weak self] in
             Task { @MainActor in
                 guard let self, self.held, self.isCurrentSession(sessionID) else { return }
-                guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
-                      model != .apple || SFSpeechRecognizer.authorizationStatus() == .authorized else {
-                    self.openSettings(onboarding: false, notice: "\(CaptureError.permissions.localizedDescription) No audio has been recorded.")
+                let access = DictationAccess.resolve(model: model,
+                    microphone: AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
+                    speech: model != .apple || SFSpeechRecognizer.authorizationStatus() == .authorized,
+                    accessibility: AXIsProcessTrusted())
+                if case .blocked(let message) = access {
+                    self.invalidateSession(matching: sessionID)
+                    self.statusItem.button?.toolTip = message
+                    self.preview.notice(message)
                     return
                 }
                 do {
-                    if let processID = NSWorkspace.shared.frontmostApplication?.processIdentifier {
+                    if access == .insert, let processID = NSWorkspace.shared.frontmostApplication?.processIdentifier {
                         self.focusedTarget = FocusedEditTarget.capture(processID: processID, live: model.live)
                     } else { self.focusedTarget = nil }
                     let audio = model.live ? self.live.begin(sessionID) : nil
@@ -1740,11 +1754,10 @@ final class FisprApp: NSObject, NSApplicationDelegate {
 
     @objc private func openSettingsMenu() { openSettings(onboarding: false) }
 
-    private func openSettings(onboarding: Bool, notice: String? = nil) {
+    private func openSettings(onboarding: Bool) {
         invalidateSession()
         let values = settingsWindow?.savedValues() ?? (preferences, binding)
         let window = MainWindow(preferences: values.0, binding: values.1, onboarding: onboarding)
-        if let notice { window.showStatus(notice) }
         window.onSave = { [weak self] preferences, key in self?.savePreferences(preferences, key) }
         window.onPermissions = { [weak self] in self?.openPrivacySettings() }
         settingsWindow = window
