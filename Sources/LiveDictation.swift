@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import Foundation
 
 /// The audio tap only copies PCM. The UI polls this mailbox and never waits for inference.
@@ -224,10 +225,45 @@ struct InlineDraft {
     }
 }
 
+// Reserve only bare Escape while the notice is visible. A global NSEvent
+// monitor alone would also send Escape to the app underneath the notice.
+private final class NoticeEscape {
+    private var key: EventHotKeyRef?
+    private var handler: EventHandlerRef?
+    private let dismiss: @MainActor () -> Void
+
+    @MainActor init?(_ dismiss: @escaping @MainActor () -> Void) {
+        self.dismiss = dismiss
+        let target = GetApplicationEventTarget()
+        var kind = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        let installed = InstallEventHandler(target, { _, event, context in
+            var id = EventHotKeyID()
+            guard let context,
+                  GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
+                                    nil, MemoryLayout<EventHotKeyID>.size, nil, &id) == noErr,
+                  id.signature == 0x4C444553, id.id == 1 else { return OSStatus(eventNotHandledErr) }
+            let shortcut = Unmanaged<NoticeEscape>.fromOpaque(context).takeUnretainedValue()
+            MainActor.assumeIsolated { shortcut.dismiss() }
+            return noErr
+        }, 1, &kind, Unmanaged.passUnretained(self).toOpaque(), &handler)
+        guard installed == noErr,
+              RegisterEventHotKey(UInt32(kVK_Escape), 0, EventHotKeyID(signature: 0x4C444553, id: 1),
+                                  target, 0, &key) == noErr else { return nil }
+    }
+
+    deinit {
+        if let key { UnregisterEventHotKey(key) }
+        if let handler { RemoveEventHandler(handler) }
+    }
+}
+
 @MainActor
 final class LivePreview {
+    static let recoveryDuration: TimeInterval = 5
     var placement: DictationPlacement?
     private var hideWork: DispatchWorkItem?
+    private var escape: NoticeEscape?
+    private(set) var showingRecovery = false
     private let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 450, height: 94),
                                 styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
     private let label = NSTextField(wrappingLabelWithString: "")
@@ -252,23 +288,59 @@ final class LivePreview {
     }
 
     func show(_ text: String) {
-        hideWork?.cancel()
+        cancelNotice()
         guard let placement else { return }
         label.stringValue = String(text.suffix(170))
+        label.font = .systemFont(ofSize: 14, weight: .medium)
         panel.setFrameOrigin(placement.origin(width: panel.frame.width, bottom: 64))
         panel.orderFrontRegardless()
     }
 
     func notice(_ text: String) {
         show(text)
+        hideAfter(2.5)
+    }
+
+    func recoveryNotice(copied: Bool, partial: Bool) {
+        cancelNotice()
+        guard let screen = DictationPlacement.capture(NSWorkspace.shared.frontmostApplication?.processIdentifier) ?? placement else { return }
+        let title = copied ? (partial ? "Partial dictation copied to clipboard" : "Dictation copied to clipboard") : "Couldn’t copy dictation"
+        let detail = copied ? (partial ? "Recording stopped early. Paste with ⌘V." : "Couldn’t insert the text. Paste anywhere with ⌘V.") : "Open the LD menu and choose Recover dictation."
+        let message = NSMutableAttributedString(string: title + "\n", attributes: [
+            .font: NSFont.systemFont(ofSize: 15, weight: .semibold), .foregroundColor: NSColor.labelColor
+        ])
+        message.append(NSAttributedString(string: detail + "\n", attributes: [
+            .font: NSFont.systemFont(ofSize: 14), .foregroundColor: NSColor.labelColor
+        ]))
+        message.append(NSAttributedString(string: "Esc to dismiss", attributes: [
+            .font: NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor.secondaryLabelColor
+        ]))
+        let style = NSMutableParagraphStyle()
+        style.lineSpacing = 5
+        message.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: message.length))
+        label.attributedStringValue = message
+        panel.setFrameOrigin(screen.origin(width: panel.frame.width, bottom: 64))
+        panel.orderFrontRegardless()
+        showingRecovery = true
+        escape = NoticeEscape { [weak self] in self?.hide() }
+        hideAfter(Self.recoveryDuration)
+    }
+
+    private func hideAfter(_ duration: TimeInterval) {
         let work = DispatchWorkItem { [weak self] in self?.hide() }
         hideWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: work)
+    }
+
+    private func cancelNotice() {
+        hideWork?.cancel()
+        hideWork = nil
+        showingRecovery = false
+        escape = nil
     }
 
     func hide() {
-        hideWork?.cancel()
-        hideWork = nil
+        cancelNotice()
         label.stringValue = ""
         panel.orderOut(nil)
     }

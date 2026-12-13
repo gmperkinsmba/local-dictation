@@ -31,7 +31,9 @@ Choose Cohere Transcribe 2 or its smaller Nano version. Both use the built-in cl
 
 Set the Mac's Globe key action to Do Nothing if it opens the emoji picker. While Wispr Flow runs, the Globe option temporarily uses Control + Shift + Space. Choose **Use Globe / Fn and quit Wispr Flow** from the LD menu to switch back.
 
-Live updates need a standard editable field with a readable value, a cursor and writable selected text. If you type at the end of a live draft, the draft continues to update before your notes. If text was already selected or the app lacks inline editing, you may see a preview until release. Moving the cursor or editing elsewhere stops automatic edits. If the original field can't be verified, copy the transcript from Review. Earlier live text may remain in the field.
+Live updates need a standard editable field with a readable value, a cursor and writable selected text. If you type at the end of a live draft, the draft continues to update before your notes. If text was already selected or the app lacks inline editing, you may see a preview until release. Moving the cursor or editing elsewhere stops automatic edits.
+
+If Local Dictation can't insert the text, it copies the full transcript to your clipboard. Press **⌘V** to paste it anywhere. A notice disappears after five seconds. **Escape** dismisses it early and leaves the text on your clipboard. If you saw part of the draft appear in the original field, check for duplicate text before you paste. If the clipboard is unavailable, choose **Recover dictation…** in the LD menu.
 
 In Apple Terminal, watch the preview above the meter. You can type letters and spaces while you speak. Finish with Fn to paste once at the prompt. Terminal redraws its output while you speak, so the app checks the window and text area instead of comparing the scrollback. A click, navigation key, shortcut or app switch blocks the automatic paste. The microphone stays on. The app also skips the paste if you select text or use Secure Keyboard Entry. To keep a line break from running a command, Local Dictation pastes lists on one line in Terminal.
 
@@ -97,7 +99,7 @@ The Whisper models support English. Each card shows its model-file download and 
 - Audio is held in a temporary WAV file while local Whisper runs. The file is deleted after transcription or cancellation. Apple Speech and live speech use memory. One live model stays loaded while selected. The app passes audio to it over a private pipe.
 - Transcript history is off by default. Turn it on in Settings to keep the last 100 transcripts (formatted text for live dictation, raw speech for review mode) in this Mac account.
 - In review mode, cleanup text is shown next to the recognized text. If cleanup changes a recognized number or capitalized name, only the original is offered.
-- In Review, select text and press **⌘C** to copy it. **⌘A**, **⌘V** and **⌘X** select all, paste and cut in the active field. If live insertion fails, **Copy speech result** copies the full transcript with your edits.
+- In Review, select text and press **⌘C** to copy it. **⌘A**, **⌘V** and **⌘X** select all, paste and cut in the active field.
 - Automatic insertion checks that the original app is still running and focused. It pastes without pressing Return and restores the previous clipboard if it hasn't changed. Text you copy yourself stays on the clipboard.
 - Global shortcut, microphone, and Apple Speech permissions can be changed in System Settings. If a permission is denied, dictation stops.
 - The app supports English and four shortcut choices. Holds and review mode recordings stop after 90 seconds.

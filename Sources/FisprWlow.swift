@@ -411,6 +411,15 @@ struct FocusedEditTarget {
     }
 }
 
+enum TranscriptClipboard {
+    // A recovery copy belongs to the user. Only an automatic paste restores the old clipboard.
+    static func copy(_ text: String, to board: NSPasteboard) -> Bool {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        board.clearContents()
+        return board.setString(text, forType: .string)
+    }
+}
+
 private struct PasteboardFlavor {
     let type: NSPasteboard.PasteboardType
     let data: Data
@@ -967,9 +976,7 @@ final class ResultWindow: NSWindowController {
     }
 
     func copySpeechResult(to board: NSPasteboard) -> Bool {
-        guard !raw.string.isEmpty else { return false }
-        board.clearContents()
-        return board.setString(raw.string, forType: .string)
+        TranscriptClipboard.copy(raw.string, to: board)
     }
 
     @objc private func useOriginal() {
@@ -985,6 +992,7 @@ final class FisprApp: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private var settingsWindow: MainWindow?
     private var resultWindow: ResultWindow?
+    private var uncopiedText: String?
     private let capture = DictationCapture()
     private let live = LiveWorker()
     private let preview = LivePreview()
@@ -1042,7 +1050,7 @@ final class FisprApp: NSObject, NSApplicationDelegate {
             self.refreshStatus()
             self.statusItem.button?.title = "!"
             self.statusItem.button?.toolTip = issue
-            if session != nil, !last.isEmpty { self.recover(last, warning: issue) }
+            if session != nil, !last.isEmpty { self.recover(last, partial: true) }
         }
         live.load(preferences.speechModel)
         refreshStatus()
@@ -1100,6 +1108,11 @@ final class FisprApp: NSObject, NSApplicationDelegate {
                                 "Hold \(activeBinding.label) to dictate", action: nil, keyEquivalent: "")
         tip.isEnabled = false
         menu.addItem(tip)
+        if uncopiedText != nil {
+            let recover = NSMenuItem(title: "Recover dictation…", action: #selector(openUncopiedText), keyEquivalent: "")
+            recover.target = self
+            menu.addItem(recover)
+        }
         if gesture.latched {
             let stop = NSMenuItem(title: "Finish hands-free dictation", action: #selector(finishHandsFree), keyEquivalent: "")
             stop.target = self
@@ -1143,6 +1156,12 @@ final class FisprApp: NSObject, NSApplicationDelegate {
     private func handleHotkey(_ event: NSEvent) {
         if [.leftMouseDown, .rightMouseDown, .otherMouseDown].contains(event.type) {
             focusedTarget?.interruptTerminal()
+            return
+        }
+        if event.type == .keyDown, event.keyCode == 53, preview.showingRecovery,
+           event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
+            // Fallback if another application already reserved Escape.
+            preview.hide()
             return
         }
         if event.type == .keyDown, event.keyCode == 53, activeSessionID != nil {
@@ -1439,13 +1458,25 @@ final class FisprApp: NSObject, NSApplicationDelegate {
         } catch { NSAlert(error: error).runModal() }
     }
 
-    private func recover(_ text: String, warning: String) {
-        guard !text.isEmpty else { return }
-        let window = ResultWindow(rawText: text, cleanedText: nil, warning: warning)
+    private func recover(_ text: String, partial: Bool = false) {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let copied = TranscriptClipboard.copy(text, to: .general)
+        if !copied {
+            uncopiedText = text
+            rebuildMenu()
+        }
+        preview.recoveryNotice(copied: copied, partial: partial)
+    }
+
+    @objc private func openUncopiedText() {
+        guard let text = uncopiedText else { return }
+        uncopiedText = nil
+        rebuildMenu()
+        preview.hide()
+        let window = ResultWindow(rawText: text, cleanedText: nil, warning: "The clipboard was unavailable. Try copying again.")
         resultWindow = window
         window.showWindow(nil)
-        window.window?.level = .floating
-        window.window?.orderFrontRegardless()
+        NSApp.activate(ignoringOtherApps: true)
     }
 
     private func receivedLive(_ id: UInt64, text: String, final: Bool, heard: Bool) {
@@ -1481,16 +1512,16 @@ final class FisprApp: NSObject, NSApplicationDelegate {
         case .inserted: break
         case .unsupported:
             guard let target, target.isStillFocused() else {
-                recover(text, warning: "This app did not expose a safe cursor. Select and copy this text.")
+                recover(text)
                 return
             }
             if !target.insertWithAccessibility(text) {
                 paste(text, into: target) { [weak self] warning in
-                    if let warning { self?.recover(text, warning: warning) }
+                    if warning != nil { self?.recover(text) }
                 }
             }
         case .changed:
-            recover(text, warning: "The cursor or text changed. Check the existing text before copying this result.")
+            recover(text)
         }
     }
 

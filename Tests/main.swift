@@ -32,6 +32,13 @@ enum TestMain {
         speech?.string = ""
         check("an empty result leaves the clipboard intact",
               !review.copySpeechResult(to: board) && board.string(forType: .string) == "Green apples")
+        let transcript = "1. Blue apples\n2. Green pears 🌿\n" + String(repeating: "More words. ", count: 40)
+        check("recovery copies the full transcript with list breaks beyond the preview limit",
+              TranscriptClipboard.copy(transcript, to: board) && board.string(forType: .string) == transcript)
+        let copiedAt = board.changeCount
+        check("blank speech does not replace clipboard contents",
+              !TranscriptClipboard.copy(" \n\t ", to: board) && board.changeCount == copiedAt)
+        check("the recovery notice lasts five seconds", LivePreview.recoveryDuration == 5)
         board.releaseGlobally()
         let editor = TestEditor(frame: NSRect(x: 0, y: 0, width: 220, height: 80))
         editor.string = "Blue apples"
