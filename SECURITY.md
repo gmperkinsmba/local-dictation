@@ -6,6 +6,6 @@ Live dictation keeps audio in memory. The worker verifies the selected model bef
 
 Hugging Face Hub writes a local listing at `.cache/huggingface/trees/<revision>.json`. The verifier recognizes this exact path for the pinned revision only. It counts the file toward the directory limit, requires a regular file of at most 1 MiB and never uses its contents for verification. The bundled manifest supplies all model hashes.
 
-Local audio and transcripts are plaintext protected by account permissions. Use your Mac’s disk encryption to protect saved files. The native app has an ad-hoc code signature. This lets the installer check whether its files changed. It does not prove who made the app. The build is not notarized.
+Local audio and transcripts are plaintext protected by account permissions. Use your Mac’s disk encryption to protect saved files. The native app uses an ad-hoc code signature by default. This lets the installer check whether its files changed. It does not prove who made the app. The build is not notarized.
 
 Report security issues through [GitHub private vulnerability reporting](https://github.com/gmperkinsmba/local-dictation/security/advisories/new).

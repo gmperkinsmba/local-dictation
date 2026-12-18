@@ -96,7 +96,7 @@ git pull --ff-only
 open "$HOME/Applications/Local Dictation.app"
 ```
 
-The installer needs `python3` on your PATH. It checks the ad-hoc signature on `dist/Local Dictation.app`, installs it under `~/Applications` and saves the previous app as a backup. See [Security](SECURITY.md) for signing details.
+The installer needs `python3` on your PATH. It checks the signature on `dist/Local Dictation.app`, installs it under `~/Applications` and saves the previous app as a backup. See [Security](SECURITY.md) for signing details.
 
 If you start the app at login, open the installed copy without arguments. A changed ad-hoc signature can make macOS ask for access again after an update. Your model and shortcut stay selected. If macOS still delivers Fn but blocks automatic insertion, live dictation copies the transcript when you finish. Choose **Check permissions…** in the LD menu to restore automatic insertion.
 
@@ -171,3 +171,7 @@ The second command removes downloaded models and any transcript history you chos
 ## Licenses
 
 Original source code uses the [MIT license](LICENSE). See [third-party notices](THIRD_PARTY_NOTICES.md) for runtime and model terms, including the Whisper conversion license note.
+
+## Keep macOS permissions across local builds
+
+To reuse a signing identity, save its 40-character certificate SHA-1 fingerprint in `~/.config/macos-app-signing/com.gmperkinsmba.fisprwlow`. Use a code-signing identity in your Mac keychain. Keep the private key in Keychain. Run the usual build command. The first change of identity can require new privacy approvals. If the configured signature fails verification, the build stops.

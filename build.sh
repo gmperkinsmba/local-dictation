@@ -49,6 +49,6 @@ cp "$ROOT/model-integrity-manifest.json" "$APP/Contents/Resources/model-integrit
 cp "$ROOT/requirements/macos-arm64-py312-speech.lock" "$APP/Contents/Resources/requirements/"
 cp "$ROOT/requirements/macos-arm64-py312-cleanup.lock" "$APP/Contents/Resources/requirements/"
 plutil -lint "$APP/Contents/Info.plist"
-codesign --force --deep --sign - "$APP"
+python3 "$ROOT/sign_local_app.py" "$APP" "com.gmperkinsmba.fisprwlow"
 codesign --verify --deep --strict "$APP"
 echo "Built $APP"

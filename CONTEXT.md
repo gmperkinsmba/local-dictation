@@ -33,3 +33,7 @@ First principle: turn speech into clean text locally while users control models,
 - A live Codex draft requires one focused tmux client under the Terminal process. Bind the draft to its server, client, session, window and pane. Check the visible prompt and verify all text that an edit will cross or remove. Ignore unrelated output. Use a temporary tmux buffer for speech and delete it after paste. Never send speech as command arguments. Preserve typed text after the draft. On cancellation, remove only a verified draft.
 - If live Terminal edits are unavailable before the first edit, use a single paste at the end. After live edits begin, never paste the full transcript again. If the app cannot verify the draft, leave it alone and offer clipboard recovery.
 - Installed model repositories are revision-pinned and download only weight and data files. Model code is not loaded. The Hub client's tree listing for the selected revision is local download metadata. It never supplies a model file or an expected hash.
+
+## Local signing
+
+The optional per-app certificate fingerprint selects the same Keychain identity on each Mac build. The bundle identifier stays fixed. Signing failures stop the build.
